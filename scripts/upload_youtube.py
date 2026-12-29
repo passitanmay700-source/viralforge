@@ -64,13 +64,26 @@ def upload(meta: dict, privacy: str | None = None) -> str:
         },
     }
     media = MediaFileUpload(video_path, chunksize=8 * 1024 * 1024, resumable=True, mimetype="video/mp4")
-    request = get_service().videos().insert(part="snippet,status", body=body, media_body=media)
+    service = get_service()
+    request = service.videos().insert(part="snippet,status", body=body, media_body=media)
     response = None
     while response is None:
         status, response = request.next_chunk()
         if status:
             print(f"upload {int(status.progress() * 100)}%")
     video_id = response["id"]
+    # Clickable thumbnail for long videos (reach lever); failure must not fail the upload
+    thumb = meta.get("thumbnail_path")
+    if thumb and Path(thumb).exists():
+        try:
+            mime = "image/png" if str(thumb).endswith(".png") else "image/jpeg"
+            service.thumbnails().set(
+                videoId=video_id,
+                media_body=MediaFileUpload(str(thumb), mimetype=mime, resumable=False),
+            ).execute()
+            print(f"thumbnail set for {video_id}")
+        except Exception as e:
+            print(f"[upload] thumbnail skipped: {e}")
     print(f"UPLOADED video_id={video_id} privacy={privacy} url=https://youtu.be/{video_id}")
     return video_id
 
