@@ -21,6 +21,16 @@ on:
         type: choice
         default: both
         options: [both, shorts, long]
+      shorts_count:
+        description: "Shorts to make (max 6/day total uploads on free API quota)"
+        type: choice
+        default: "4"
+        options: ["0", "1", "2", "3", "4"]
+      longs_count:
+        description: "Long videos to make"
+        type: choice
+        default: "2"
+        options: ["0", "1", "2", "3"]
 
 permissions:
   contents: read
@@ -32,7 +42,7 @@ concurrency:
 jobs:
   make-and-upload:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -71,10 +81,12 @@ jobs:
           TTS_VOICE: ${{ vars.TTS_VOICE }}
         run: |
           FORMAT="${{ inputs.format || vars.VIDEO_FORMAT || 'both' }}"
+          SHORTS_N="${{ inputs.shorts_count || vars.SHORTS_PER_DAY || '4' }}"
+          LONGS_N="${{ inputs.longs_count || vars.LONGS_PER_DAY || '2' }}"
           if [ "${{ inputs.dry_run }}" = "true" ]; then
-            python scripts/run_daily.py --format "$FORMAT" --dry-run
+            python scripts/run_daily.py --format "$FORMAT" --shorts-count "$SHORTS_N" --longs-count "$LONGS_N" --dry-run
           else
-            python scripts/run_daily.py --format "$FORMAT"
+            python scripts/run_daily.py --format "$FORMAT" --shorts-count "$SHORTS_N" --longs-count "$LONGS_N"
           fi
 
       - name: Save video + metadata as artifact (backup copy)
