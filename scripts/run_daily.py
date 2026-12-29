@@ -1,14 +1,14 @@
 """Daily pipeline: scan trends -> scripts -> TTS voices -> render -> upload.
 
-Produces BOTH formats by default:
-- Shorts: vertical 1080x1920, ~1 minute, one viral topic
-- Long:   widescreen 1920x1080, ~3-5 minute roundup of the top 5 viral topics
+Default daily plan (overridable): 4 Shorts + 2 Long videos = 6 uploads/day,
+which fits the free YouTube API quota (10,000 units/day; ~1,600 per upload).
 
 Usage:
-  python scripts/run_daily.py                  # both formats, upload (privacy from UPLOAD_PRIVACY, default private)
-  python scripts/run_daily.py --format shorts  # only the Short
-  python scripts/run_daily.py --format long    # only the long video
-  python scripts/run_daily.py --dry-run        # render only, never upload (safe first test)
+  python scripts/run_daily.py                                   # 4 Shorts + 2 Long, upload (private by default)
+  python scripts/run_daily.py --shorts-count 2 --longs-count 1  # custom counts
+  python scripts/run_daily.py --format shorts                   # only Shorts (count from --shorts-count)
+  python scripts/run_daily.py --format long --longs-count 1     # only Long(s)
+  python scripts/run_daily.py --dry-run                         # render only, never upload (safe first test)
   python scripts/run_daily.py --privacy public
 """
 import argparse
@@ -28,11 +28,24 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--format", choices=["shorts", "long", "both"], default="both",
                     help="which video format(s) to make (default: both)")
+    ap.add_argument("--shorts-count", type=int, default=4, help="Shorts to make (default 4)")
+    ap.add_argument("--longs-count", type=int, default=2, help="Long videos to make (default 2)")
     ap.add_argument("--dry-run", action="store_true", help="render only, do not upload")
     ap.add_argument("--privacy", choices=["private", "unlisted", "public"], default=None)
     args = ap.parse_args()
 
-    formats = ["shorts", "long"] if args.format == "both" else [args.format]
+    shorts_n = max(0, min(args.shorts_count, 6))
+    longs_n = max(0, min(args.longs_count, 3))
+    plan: list[str] = []
+    if args.format in ("both", "shorts"):
+        plan += ["shorts"] * shorts_n
+    if args.format in ("both", "long"):
+        plan += ["long"] * longs_n
+    if not plan:
+        print("Nothing to do: counts/format produce zero videos.")
+        return 2
+    print(f"PLAN: {len(plan)} videos ({plan.count('shorts')} Shorts + {plan.count('long')} Long)")
+
     uploaded = []
 
     def est_words(t: dict) -> int:
@@ -40,7 +53,8 @@ def main() -> int:
             len(s.split()) for s in topic_fact_sentences(t, limit=6)
         )
 
-    for fmt in formats:
+    for idx, fmt in enumerate(plan, 1):
+        label = f"{fmt} {idx}"
         if fmt == "long":
             topics = pick_topics(5)
             if not os.getenv("LLM_API_KEY"):
@@ -50,9 +64,9 @@ def main() -> int:
                     extra = pick_topics(2)
                     topics += extra
                     est += sum(est_words(t) for t in extra)
-                print(f"[long] estimated sourced words: {est}")
+                print(f"[{label}] estimated sourced words: {est}")
             topic = topics[0]
-            print(f"TOPIC[{fmt}]: roundup of {len(topics)} - first: {topic['title']}")
+            print(f"TOPIC[{label}]: roundup of {len(topics)} - first: {topic['title']}")
             meta = make_video(topic, fmt="long", topics=topics)
         else:
             topic = pick_topic()
@@ -62,15 +76,15 @@ def main() -> int:
                 tries = 0
                 while len(topic_fact_sentences(topic, limit=6)) < 5 and tries < 5:
                     tries += 1
-                    print(f"[shorts] topic facts too thin, re-picking ({tries}/5)...")
+                    print(f"[{label}] topic facts too thin, re-picking ({tries}/5)...")
                     topic = pick_topic()
-            print(f"TOPIC[{fmt}]: {topic['title']}")
+            print(f"TOPIC[{label}]: {topic['title']}")
             meta = make_video(topic, fmt="shorts")
-        print(f"[{fmt}] VIDEO: {meta['video_path']}")
-        print(f"[{fmt}] TITLE: {meta['title']}")
-        print(f"[{fmt}] WORDS: {meta['script_words']}")
+        print(f"[{label}] VIDEO: {meta['video_path']}")
+        print(f"[{label}] TITLE: {meta['title']}")
+        print(f"[{label}] WORDS: {meta['script_words']}")
         if args.dry_run:
-            print(f"[{fmt}] DRY RUN: upload skipped.")
+            print(f"[{label}] DRY RUN: upload skipped.")
             continue
         video_id = upload(meta, args.privacy)
         uploaded.append({"format": fmt, "video_id": video_id, "url": f"https://youtu.be/{video_id}"})
