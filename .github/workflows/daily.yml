@@ -1,0 +1,87 @@
+name: ViralForge Daily (cloud, no PC needed)
+
+on:
+  schedule:
+    # 03:30 UTC = ~11:30pm US Eastern / ~8:30pm US Pacific (previous evening) - US prime time.
+    # Edit cron if you want a different time/outputs per day.
+    - cron: "30 3 * * *"
+  workflow_dispatch:
+    inputs:
+      privacy:
+        description: "Upload privacy (private = only you can see it until you review)"
+        type: choice
+        default: private
+        options: [private, unlisted, public]
+      dry_run:
+        description: "Make the video but do NOT upload"
+        type: boolean
+        default: false
+      format:
+        description: "Which format(s) to make"
+        type: choice
+        default: both
+        options: [both, shorts, long]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: viralforge-daily
+  cancel-in-progress: false
+
+jobs:
+  make-and-upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install ffmpeg + fonts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
+
+      - name: Install Python deps
+        run: pip install -r requirements.txt
+
+      - name: Restore already-used topics
+        run: mkdir -p output
+      - uses: actions/cache@v4
+        with:
+          path: output/seen.json
+          key: viralforge-seen-${{ github.run_id }}
+          restore-keys: viralforge-seen-
+
+      - name: Scan trends, make video, upload to YouTube
+        env:
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          UPLOAD_PRIVACY: ${{ inputs.privacy || vars.UPLOAD_PRIVACY || 'private' }}
+          NEWS_QUERIES: ${{ vars.NEWS_QUERIES }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_BASE_URL: ${{ vars.LLM_BASE_URL }}
+          LLM_MODEL: ${{ vars.LLM_MODEL }}
+          TTS_VOICES: ${{ vars.TTS_VOICES }}
+          TTS_VOICE: ${{ vars.TTS_VOICE }}
+        run: |
+          FORMAT="${{ inputs.format || vars.VIDEO_FORMAT || 'both' }}"
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            python scripts/run_daily.py --format "$FORMAT" --dry-run
+          else
+            python scripts/run_daily.py --format "$FORMAT"
+          fi
+
+      - name: Save video + metadata as artifact (backup copy)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: viralforge-${{ github.run_id }}
+          path: output/
+          if-no-files-found: ignore
+          retention-days: 14
