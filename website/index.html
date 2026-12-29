@@ -170,6 +170,16 @@
           <option value="long">Long video only (widescreen, ~3–5 min roundup)</option>
         </select>
         <p class="hint">Default makes a Short from one viral topic plus a longer roundup of the top 5 — good length, not tiny clips.</p>
+        <label for="shortsCount">Shorts per day</label>
+        <select id="shortsCount">
+          <option value="0">0 Shorts</option><option value="1">1 Short</option><option value="2">2 Shorts</option>
+          <option value="3">3 Shorts</option><option value="4" selected>4 Shorts (maximum total with 2 Long)</option>
+        </select>
+        <label for="longsCount">Long videos per day</label>
+        <select id="longsCount">
+          <option value="0">0 Long</option><option value="1">1 Long</option><option value="2" selected>2 Long videos</option><option value="3">3 Long videos</option>
+        </select>
+        <p class="hint">Total uploads cannot exceed 6/day on the free YouTube API quota (ours: 4 + 2 = 6).</p>
         <label class="check"><input type="checkbox" id="dryrun"><span><b>Test mode (dry run)</b><small>Renders the video in the cloud but does NOT upload — use this for your first run.</small></span></label>
         <div class="row">
           <button class="btn btn-red" id="runBtn" onclick="runWorkflow()">▶ &nbsp;Run today's video now</button>
@@ -252,7 +262,7 @@ function log(msg, isErr){
   el.appendChild(line); el.scrollTop = el.scrollHeight;
 }
 // Restore saved settings
-['niche','voice','privacy','format','dryrun','repo','pat'].forEach(id=>{
+['niche','voice','privacy','format','shortsCount','longsCount','dryrun','repo','pat'].forEach(id=>{
   const v = LS.get(id, null);
   if(v !== null){ if(id==='dryrun') $(id).checked = !!v; else $(id).value = v; }
 });
@@ -265,7 +275,7 @@ document.querySelectorAll('.step').forEach(cb=>{
     cb.closest('.check').classList.toggle('stepdone', cb.checked);
   });
 });
-['niche','voice','privacy','format','repo','pat'].forEach(id=>{
+['niche','voice','privacy','format','shortsCount','longsCount','repo','pat'].forEach(id=>{
   $(id).addEventListener('change', ()=>{ LS.set(id, $(id).value); refreshConnUI(); });
 });
 $('dryrun').addEventListener('change', ()=> LS.set('dryrun', $('dryrun').checked));
@@ -314,12 +324,13 @@ async function runWorkflow(){
   if(!pat){ log('Paste your GitHub fine-grained token (Actions read/write on this repo), or use the manual “Open Actions tab” button.', true); $('pat').focus(); return; }
   const btn = $('runBtn'); btn.disabled = true;
   const privacy = $('privacy').value, dry = $('dryrun').checked, fmt = $('format').value;
-  log('Dispatching workflow to ' + repo + ' (format=' + fmt + ', privacy=' + privacy + ', dry_run=' + dry + ') ...');
+  const sc = $('shortsCount').value, lc = $('longsCount').value;
+  log('Dispatching workflow to ' + repo + ' (format=' + fmt + ', shorts=' + sc + ', longs=' + lc + ', privacy=' + privacy + ', dry_run=' + dry + ') ...');
   try{
     const resp = await fetch('https://api.github.com/repos/' + repo + '/actions/workflows/daily.yml/dispatches', {
       method:'POST',
       headers:{ 'Authorization':'Bearer ' + pat, 'Accept':'application/vnd.github+json', 'Content-Type':'application/json' },
-      body: JSON.stringify({ ref:'main', inputs:{ privacy: privacy, dry_run: String(dry), format: fmt } })
+      body: JSON.stringify({ ref:'main', inputs:{ privacy: privacy, dry_run: String(dry), format: fmt, shorts_count: sc, longs_count: lc } })
     });
     if(resp.status === 204){
       log('Success — workflow started in the cloud. Watch progress in the repo Actions tab; the video will appear in YouTube Studio (as ' + privacy + ').');
@@ -340,6 +351,8 @@ function downloadConfig(){
 '# Secrets (private values, from Google): YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET, YOUTUBE_REFRESH_TOKEN\n' +
 'UPLOAD_PRIVACY=' + $('privacy').value + '\n' +
 'VIDEO_FORMAT=' + $('format').value + '\n' +
+'SHORTS_PER_DAY=' + $('shortsCount').value + '\n' +
+'LONGS_PER_DAY=' + $('longsCount').value + '\n' +
 'NEWS_QUERIES=' + $('niche').value + '\n' +
 'TTS_VOICES=' + $('voice').value + '\n';
   const a = document.createElement('a');
