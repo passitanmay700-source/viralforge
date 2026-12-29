@@ -1,0 +1,156 @@
+"""Scan world news (Google News RSS, free, no key) and pick one fresh topic.
+
+Writes output/topic.json and remembers used topics in output/seen.json so the
+same headline is not made twice. No copyrighted video is downloaded here -
+only public headline metadata + a link used for source citation.
+"""
+import hashlib
+import json
+import os
+import re
+import sys
+import xml.etree.ElementTree as ET
+from datetime import date
+from pathlib import Path
+from urllib.parse import quote_plus, urlparse
+
+import requests
+
+ROOT = Path(__file__).resolve().parent.parent
+OUT = ROOT / "output"
+UA = {"User-Agent": "Mozilla/5.0 (ViralForge; +https://news.google.com/rss)"}
+
+
+def strip_html(text: str) -> str:
+    return re.sub(r"<[^>]+>", " ", text or "").strip()
+
+
+# Direct publisher RSS feeds have real summaries (better than Google News search snippets).
+DIRECT_FEEDS = [
+    "https://feeds.bbci.com/news/world/rss.xml",
+    "https://feeds.bbci.com/news/technology/rss.xml",
+    "https://feeds.bbci.com/news/business/rss.xml",
+    "https://www.aljazeera.com/xml/rss/all.xml",
+    "https://feeds.npr.org/1001/rss.xml",
+]
+
+
+def fetch_url(url: str, label: str) -> list[dict]:
+    r = requests.get(url, headers=UA, timeout=30)
+    r.raise_for_status()
+    root = ET.fromstring(r.content)
+    items = []
+    for it in root.iter("item"):
+        title = strip_html(it.findtext("title", ""))
+        link = (it.findtext("link", "") or "").strip()
+        summary = strip_html(it.findtext("description", ""))
+        if title and link:
+            items.append({"title": title, "link": link, "summary": summary, "query": label})
+    return items
+
+
+def load_seen() -> list[str]:
+    p = OUT / "seen.json"
+    if p.exists():
+        try:
+            return json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            return []
+    return []
+
+
+def save_seen(seen: list[str]) -> None:
+    OUT.mkdir(parents=True, exist_ok=True)
+    (OUT / "seen.json").write_text(json.dumps(seen[-500:], indent=2), encoding="utf-8")
+
+
+def topic_hash(title: str) -> str:
+    return hashlib.sha256(title.lower().strip().encode()).hexdigest()[:16]
+
+
+def viral_score(c: dict) -> int:
+    """Click/share potential: numbers, records, questions, surprising events."""
+    t = c["title"].lower()
+    s = 0
+    if len(c.get("summary", "")) > len(c["title"]) * 1.3 + 40:
+        s += 2
+    s += sum(1 for w in ("viral", "record", "surprise", "shocking", "million", "billion",
+                         "breakthrough", "secret", "first time", "wins", "dies",
+                         "arrested", "marries") if w in t)
+    if any(ch.isdigit() for ch in t):
+        s += 1
+    if "?" in c["title"]:
+        s += 1
+    if 30 <= len(c["title"]) <= 95:
+        s += 1
+    return s
+
+
+def _scored_pool():
+    # Default: EVERYTHING viral - all categories, no specific niche
+    default_queries = ("viral news today,trending stories,entertainment news,sports news,"
+                       "technology news,business news,science news,health news")
+    queries = [q.strip() for q in (os.getenv("NEWS_QUERIES") or default_queries).split(",") if q.strip()]
+    seen = set(load_seen())
+    candidates: list[dict] = []
+    errors = []
+    for q in queries:
+        try:
+            url = ("https://news.google.com/rss/search?q=" + quote_plus(q)
+                   + "&hl=en-US&gl=US&ceid=US:en")
+            candidates.extend(fetch_url(url, q))
+        except Exception as e:  # keep going if one feed fails
+            errors.append(f"{q}: {e}")
+    for url in DIRECT_FEEDS:
+        try:
+            candidates.extend(fetch_url(url, "world news"))
+        except Exception as e:
+            errors.append(f"{url}: {e}")
+    fresh = [c for c in candidates if topic_hash(c["title"]) not in seen]
+    if not fresh:
+        raise RuntimeError(f"No fresh topics found. Feed errors: {errors}")
+    # Prefer topics with a substantive summary (direct RSS feeds) so template
+    # scripts are not just the headline repeated; fall back to any fresh topic.
+    rich = [c for c in fresh if len(c.get("summary", "")) > len(c["title"]) * 1.3 + 40]
+    # Prefer direct publisher links (article page fetchable -> full-length scripts)
+    # over Google News redirect links (headline-only, thin scripts).
+    direct = [c for c in fresh if "google" not in urlparse(c["link"]).netloc]
+    pool = direct or rich or fresh
+    pool.sort(key=viral_score, reverse=True)
+    for c in pool:
+        c["viral_score"] = viral_score(c)
+    return pool, seen, errors, len(fresh)
+
+
+def _finalize(topic: dict, seen: set, errors: list, fresh_count: int) -> dict:
+    topic["picked_from"] = fresh_count
+    topic["feed_errors"] = errors
+    topic["source_domain"] = urlparse(topic["link"]).netloc
+    seen.add(topic_hash(topic["title"]))
+    OUT.mkdir(parents=True, exist_ok=True)
+    save_seen(list(seen))
+    return topic
+
+
+def pick_topic() -> dict:
+    """One viral topic for a Short (daily rotation among the top 10 scorers)."""
+    pool, seen, errors, fresh_count = _scored_pool()
+    top = pool[:10]
+    seed = int(hashlib.sha256(date.today().isoformat().encode()).hexdigest(), 16)
+    topic = _finalize(top[seed % len(top)], seen, errors, fresh_count)
+    (OUT / "topic.json").write_text(json.dumps(topic, indent=2, ensure_ascii=False), encoding="utf-8")
+    return topic
+
+
+def pick_topics(count: int = 5) -> list[dict]:
+    """Top-N viral topics for a long-form roundup video."""
+    pool, seen, errors, fresh_count = _scored_pool()
+    topics = [_finalize(t, seen, errors, fresh_count) for t in pool[:count]]
+    (OUT / "topics.json").write_text(json.dumps(topics, indent=2, ensure_ascii=False), encoding="utf-8")
+    return topics
+
+
+if __name__ == "__main__":
+    t = pick_topic()
+    print(json.dumps(t, indent=2, ensure_ascii=False))
+    sys.exit(0)
