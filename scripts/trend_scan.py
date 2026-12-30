@@ -88,8 +88,10 @@ def viral_score(c: dict) -> int:
 
 def _scored_pool():
     # Default: EVERYTHING viral - all categories, no specific niche
-    default_queries = ("viral news today,trending stories,entertainment news,sports news,"
-                       "technology news,business news,science news,health news,HardToonz")
+    default_queries = ("viral entertainment videos,bollywood entertainment news,funny viral moments,"
+                       "celebrity entertainment news,sports highlights cricket football,technology news,"
+                       "business news,science facts,health news,animal videos viral,motivational stories,"
+                       "amazing facts today,trending stories,HardToonz")
     queries = [q.strip() for q in (os.getenv("NEWS_QUERIES") or default_queries).split(",") if q.strip()]
     seen = set(load_seen())
     candidates: list[dict] = []
