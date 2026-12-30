@@ -114,6 +114,18 @@ def _env_with_ffmpeg() -> dict:
     return env
 
 
+def _ensure_thumbnail(proj: Path) -> None:
+    """Render the story's thumbnail(s) via the engine (best-effort, never fatal)."""
+    if (proj / "thumbnail_1.jpg").exists():
+        return
+    try:
+        subprocess.run([sys.executable, str(STUDIO / "scripts" / "thumbs.py"), str(proj)],
+                       cwd=str(STUDIO), env=_env_with_ffmpeg(), timeout=600,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
+
+
 def render_cartoon_video(script: str, title: str, fmt: str, voice: str) -> Path:
     from make_video import probe_duration, tts_save
 
@@ -123,6 +135,7 @@ def render_cartoon_video(script: str, title: str, fmt: str, voice: str) -> Path:
     proj.mkdir(parents=True, exist_ok=True)
     final = proj / "final.mp4"
     if final.exists():  # cache: same script+title already rendered
+        _ensure_thumbnail(proj)
         return final
 
     (proj / "script.txt").write_text(script, encoding="utf-8")
@@ -156,6 +169,7 @@ def render_cartoon_video(script: str, title: str, fmt: str, voice: str) -> Path:
                                cwd=str(STUDIO), env=env, timeout=3600,
                                stdout=logf, stderr=subprocess.STDOUT)
         if final.exists():
+            _ensure_thumbnail(proj)
             return final  # accept even if render.py's final ffprobe verify failed (e.g. no ffprobe locally)
         print(f"[cartoon] render with {workers} worker(s) failed (exit {r.returncode}); retrying with 1 worker")
     tail = log_path.read_text(encoding="utf-8", errors="ignore")[-2500:] if log_path.exists() else ""

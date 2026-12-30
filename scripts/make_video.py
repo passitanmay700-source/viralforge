@@ -591,7 +591,8 @@ def make_video(topic: dict, fmt: str = "shorts", topics: list[dict] | None = Non
     if style == "cartoon":
         from cartoon import render_cartoon_video
         video = render_cartoon_video(script, _clean_title(topic)[:70], fmt, voice)
-        thumbnail_path = None
+        thumbs = sorted(video.parent.glob("thumbnail_*.jpg"))
+        thumbnail_path = str(thumbs[0]) if thumbs else None
         image_sources = []
     else:
         video = render_video(topic, script, workdir, voice=voice, fmt=fmt)
