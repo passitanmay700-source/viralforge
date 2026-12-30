@@ -8,7 +8,7 @@ proj,src=sys.argv[1:3]
 ff('-i',src,'-vn','-ac',2,'-ar',48000,f'{proj}/voice.wav')
 ff('-i',src,'-vn','-ac',1,'-ar',16000,f'{proj}/.v16.wav')
 import wave
-w=wave.open(f'{proj}/.v16.wav');x=np.frombuffer(w.readframes(1<<30),np.int16)/32768;L=len(x)/16000
+w=wave.open(f'{proj}/.v16.wav');x=np.frombuffer(w.readframes(1<<30),np.int16)/32768;L=len(x)/16000;w.close()  # Windows: close before later removal
 hop=160;n=len(x)//hop;r=np.sqrt((x[:n*hop].reshape(n,hop)**2).mean(1)+1e-12)
 k=np.ones(5)/5;r=np.convolve(r,k,'same');db=20*np.log10(r+1e-9)
 hi=np.percentile(db,90);lo=np.percentile(db,4);th=max(hi-26,lo+min(10,(hi-lo)*.3))

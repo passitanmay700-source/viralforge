@@ -91,6 +91,7 @@ def build_story_js(script: str, title: str, aspect: str, duration: float) -> str
         "title": title[:70],
         "aspect": aspect,
         "fps": 25,
+        "sfxAuto": False,  # no auto bed sounds: sfx/ folder is not in the cloud repo (check() would fail on missing sounds)
         "length": round(duration, 2),
         "shots": shots,
         "thumbs": [{
