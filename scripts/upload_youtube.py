@@ -47,7 +47,7 @@ def get_service():
 def upload(meta: dict, privacy: str | None = None) -> str:
     from googleapiclient.http import MediaFileUpload
 
-    privacy = privacy or os.getenv("UPLOAD_PRIVACY", "private")
+    privacy = privacy or os.getenv("UPLOAD_PRIVACY") or "private"
     if privacy not in ("private", "unlisted", "public"):
         privacy = "private"
     video_path = meta["video_path"]

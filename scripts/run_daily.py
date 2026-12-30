@@ -28,6 +28,8 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--format", choices=["shorts", "long", "both"], default="both",
                     help="which video format(s) to make (default: both)")
+    ap.add_argument("--style", choices=["cartoon", "slides"], default="cartoon",
+                    help="cartoon = 2D cartoon engine (default); slides = photo+zoom slides")
     ap.add_argument("--shorts-count", type=int, default=4, help="Shorts to make (default 4)")
     ap.add_argument("--longs-count", type=int, default=2, help="Long videos to make (default 2)")
     ap.add_argument("--dry-run", action="store_true", help="render only, do not upload")
@@ -67,7 +69,7 @@ def main() -> int:
                 print(f"[{label}] estimated sourced words: {est}")
             topic = topics[0]
             print(f"TOPIC[{label}]: roundup of {len(topics)} - first: {topic['title']}")
-            meta = make_video(topic, fmt="long", topics=topics)
+            meta = make_video(topic, fmt="long", topics=topics, style=args.style)
         else:
             topic = pick_topic()
             if not os.getenv("LLM_API_KEY"):
@@ -79,7 +81,7 @@ def main() -> int:
                     print(f"[{label}] topic facts too thin, re-picking ({tries}/5)...")
                     topic = pick_topic()
             print(f"TOPIC[{label}]: {topic['title']}")
-            meta = make_video(topic, fmt="shorts")
+            meta = make_video(topic, fmt="shorts", style=args.style)
         print(f"[{label}] VIDEO: {meta['video_path']}")
         print(f"[{label}] TITLE: {meta['title']}")
         print(f"[{label}] WORDS: {meta['script_words']}")

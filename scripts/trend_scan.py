@@ -38,7 +38,7 @@ DIRECT_FEEDS = [
 def fetch_url(url: str, label: str) -> list[dict]:
     r = requests.get(url, headers=UA, timeout=30)
     r.raise_for_status()
-    root = ET.fromstring(r.content)
+    root = ET.fromstring(r.content[:2_000_000])  # cap feed size
     items = []
     for it in root.iter("item"):
         title = strip_html(it.findtext("title", ""))
@@ -89,7 +89,7 @@ def viral_score(c: dict) -> int:
 def _scored_pool():
     # Default: EVERYTHING viral - all categories, no specific niche
     default_queries = ("viral news today,trending stories,entertainment news,sports news,"
-                       "technology news,business news,science news,health news")
+                       "technology news,business news,science news,health news,HardToonz")
     queries = [q.strip() for q in (os.getenv("NEWS_QUERIES") or default_queries).split(",") if q.strip()]
     seen = set(load_seen())
     candidates: list[dict] = []
@@ -133,7 +133,23 @@ def _finalize(topic: dict, seen: set, errors: list, fresh_count: int) -> dict:
 
 
 def pick_topic() -> dict:
-    """One viral topic for a Short (daily rotation among the top 10 scorers)."""
+    """One viral topic for a Short (daily rotation among the top 10 scorers).
+
+    If output/topic_override.json exists (a list or single dict), its first
+    entry is used as the topic — for manual topics like a specific niche
+    (e.g. HardToonz) that the free feeds don't surface.
+    """
+    ov = OUT / "topic_override.json"
+    if ov.exists():
+        try:
+            data = json.loads(ov.read_text(encoding="utf-8"))
+            item = data[0] if isinstance(data, list) else data
+            if isinstance(item, dict) and item.get("title"):
+                item.setdefault("query", "manual")
+                item.setdefault("source_domain", urlparse(item.get("link", "news")).netloc)
+                return item
+        except Exception:
+            pass
     pool, seen, errors, fresh_count = _scored_pool()
     top = pool[:10]
     seed = int(hashlib.sha256(date.today().isoformat().encode()).hexdigest(), 16)

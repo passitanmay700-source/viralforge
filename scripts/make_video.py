@@ -19,6 +19,7 @@ import re
 import shutil
 import subprocess
 import textwrap
+import time
 from datetime import date
 from pathlib import Path
 
@@ -61,6 +62,19 @@ def pick_voice() -> str:
     return pick_voice_for(date.today().isoformat(), voice_list())
 
 
+def tts_save(text: str, voice: str, dest) -> None:
+    """edge-tts with retries — a single network blip must not fail a whole run."""
+    last = None
+    for attempt in range(3):
+        try:
+            asyncio.run(edge_tts.Communicate(text, voice).save(str(dest)))
+            return
+        except Exception as e:
+            last = e
+            time.sleep(2 * (attempt + 1))
+    raise RuntimeError(f"TTS failed after 3 attempts: {last}")
+
+
 def _font(size: int, bold: bool = True):
     candidates = [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
@@ -81,17 +95,29 @@ def clean(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+_ABBR = ["U.S.A", "U.S", "U.K", "e.g", "i.e", "Dr", "Mr", "Mrs", "Ms", "vs", "etc", "St", "Prof", "Fig", "No"]
+
+
 def sentences(text: str) -> list[str]:
-    parts = re.split(r"(?<=[.!?])\s+", clean(text))
-    return [p.strip() for p in parts if len(p.strip()) > 15]
+    t = clean(text)
+    for i, a in enumerate(_ABBR):  # protect abbreviations like U.S. from sentence splits
+        t = t.replace(a + ".", f"\x00{i}\x00")
+    parts = re.split(r"(?<=[.!?])\s+", t)
+    out = []
+    for p in parts:
+        for i, a in enumerate(_ABBR):
+            p = p.replace(f"\x00{i}\x00", a + ".")
+        if len(p.strip()) > 15:
+            out.append(p.strip())
+    return out
 
 
 def llm_script(topic: dict, fmt: str = "shorts", topics: list[dict] | None = None) -> str | None:
-    key = os.getenv("LLM_API_KEY", "").strip()
+    key = (os.getenv("LLM_API_KEY") or "").strip()
     if not key:
         return None
-    base = os.getenv("LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/")
-    model = os.getenv("LLM_MODEL", "gpt-4o-mini")
+    base = (os.getenv("LLM_BASE_URL") or "https://api.openai.com/v1").rstrip("/")  # empty var (unset in CI) -> default
+    model = os.getenv("LLM_MODEL") or "gpt-4o-mini"
     if fmt == "long":
         items = topics or [topic]
         listing = "\n".join(
@@ -173,8 +199,14 @@ def fetch_article_sentences(topic: dict, limit: int = 8) -> list[str]:
     return out[:limit]
 
 
+_FACT_CACHE: dict[tuple, list[str]] = {}
+
+
 def topic_fact_sentences(topic: dict, limit: int = 6) -> list[str]:
-    """Fact sentences for a topic: RSS summary first, then cited-article sentences."""
+    """Fact sentences for a topic: RSS summary first, then cited-article sentences (cached per run)."""
+    cache_key = (topic.get("link", ""), topic.get("title", ""), limit)
+    if cache_key in _FACT_CACHE:
+        return list(_FACT_CACHE[cache_key])
     title = clean(re.sub(r"\s+-\s+[^-]+$", "", topic["title"]))
     title_words = set(re.findall(r"[a-z0-9]+", title.lower()))
     facts: list[str] = []
@@ -191,7 +223,9 @@ def topic_fact_sentences(topic: dict, limit: int = 6) -> list[str]:
         facts.append(s)
         if len(facts) >= limit:
             break
-    return facts[:limit]
+    result = facts[:limit]
+    _FACT_CACHE[cache_key] = list(result)
+    return result
 
 
 def _clean_title(topic: dict) -> str:
@@ -361,7 +395,7 @@ def fetch_scene_image(queries: list[str], dest: Path) -> str | None:
                     continue
                 try:
                     img = requests.get(url, headers=headers, timeout=25)
-                    if img.status_code == 200 and _save_valid_image(img.content, dest):
+                    if img.status_code == 200 and len(img.content) <= 8_000_000 and _save_valid_image(img.content, dest):
                         return it.get("foreign_landing_url") or url
                 except Exception:
                     continue
@@ -382,7 +416,7 @@ def fetch_scene_image(queries: list[str], dest: Path) -> str | None:
                     continue
                 try:
                     img = requests.get(url, headers=headers, timeout=25)
-                    if img.status_code == 200 and _save_valid_image(img.content, dest):
+                    if img.status_code == 200 and len(img.content) <= 8_000_000 and _save_valid_image(img.content, dest):
                         return ii.get("descriptionurl") or url
                 except Exception:
                     continue
@@ -446,7 +480,7 @@ def render_slide(text: str, idx: int, total: int, topic: dict, path: Path, size:
         d.text((margin, y), ln, font=font, fill=(255, 255, 255))
         y += font_size + 22
     d.text((margin, Ht - int(Ht * 0.07)), f"Source: {topic.get('source_domain','news')}", font=_font(30, bold=False), fill=(180, 180, 200))
-    img.save(path, "PNG")
+    img.save(path, "JPEG" if str(path).lower().endswith((".jpg", ".jpeg")) else "PNG", quality=88)
 
 
 def find_tool(name: str):
@@ -486,7 +520,7 @@ def render_video(topic: dict, script: str, workdir: Path, voice: str | None = No
     voice = voice or pick_voice()  # rotating male/female mix, one per day
     print(f"[make_video] voice: {voice} format: {fmt}")
     audio = workdir / "voice.mp3"
-    asyncio.run(edge_tts.Communicate(script, voice).save(str(audio)))
+    tts_save(script, voice, audio)
     duration = probe_duration(audio, script)
 
     size = LANDSCAPE if fmt == "long" else PORTRAIT
@@ -545,26 +579,37 @@ def render_video(topic: dict, script: str, workdir: Path, voice: str | None = No
     return final
 
 
-def make_video(topic: dict, fmt: str = "shorts", topics: list[dict] | None = None) -> dict:
-    """Render one video. fmt='shorts' (9:16, ~1 min) or fmt='long' (16:9 roundup, ~3-5 min)."""
+def make_video(topic: dict, fmt: str = "shorts", topics: list[dict] | None = None, style: str = "cartoon") -> dict:
+    """Render one video. fmt='shorts' (9:16, ~1 min) or fmt='long' (16:9 roundup, ~3-5 min).
+
+    style='cartoon' (default): 2D cartoon via the story-animation-studio engine.
+    style='slides': photo + zoompan slides (previous style, kept as fallback).
+    """
     script = build_script(topic, fmt, topics)
     workdir = OUT / f"latest_{fmt}"
     voice = pick_voice()
-    video = render_video(topic, script, workdir, voice=voice, fmt=fmt)
-    thumbnail_path = None
-    if fmt == "long":
-        # Clickable thumbnail for long videos: big title over the first scene photo
-        thumb = workdir / "thumbnail.png"
-        first_img = workdir / "img_00.jpg"
-        render_slide(_clean_title(topic)[:90], 0, 1, topic, thumb, size=(1280, 720),
-                     bg_image=first_img if first_img.exists() else None)
-        thumbnail_path = str(thumb)
-    sources_file = workdir / "image_sources.json"
-    image_sources = json.loads(sources_file.read_text(encoding="utf-8")) if sources_file.exists() else []
+    if style == "cartoon":
+        from cartoon import render_cartoon_video
+        video = render_cartoon_video(script, _clean_title(topic)[:70], fmt, voice)
+        thumbnail_path = None
+        image_sources = []
+    else:
+        video = render_video(topic, script, workdir, voice=voice, fmt=fmt)
+        thumbnail_path = None
+        if fmt == "long":
+            # Clickable thumbnail for long videos: big title over the first scene photo
+            thumb = workdir / "thumbnail.jpg"  # JPEG keeps thumbnails well under YouTube's 2MB limit
+            first_img = workdir / "img_00.jpg"
+            render_slide(_clean_title(topic)[:90], 0, 1, topic, thumb, size=(1280, 720),
+                         bg_image=first_img if first_img.exists() else None)
+            thumbnail_path = str(thumb)
+        sources_file = workdir / "image_sources.json"
+        image_sources = json.loads(sources_file.read_text(encoding="utf-8")) if sources_file.exists() else []
     hashtags = make_hashtags(topic, fmt, topics)
     tags = list(dict.fromkeys(make_tags(topic, fmt) + [h.lstrip("#") for h in hashtags]))[:15]
     meta = {
         "format": fmt,
+        "style": style,
         "voice": voice,
         "title": make_title(topic, fmt, topics),
         "description": make_description(topic, script, fmt, topics, image_sources=image_sources),
