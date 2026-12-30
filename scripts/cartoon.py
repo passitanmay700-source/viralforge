@@ -1,0 +1,144 @@
+"""Cartoon renderer: turns a narration script into a 2D cartoon video using the
+bundled story-animation-studio engine (Three.js scene graph in storystudio/).
+
+Pipeline: script -> story.js (auto-shotlist) -> edge-tts voice -> voice analysis
+-> storyboard check -> render.py -> final.mp4
+
+The engine runs headless Chrome via Playwright (preinstalled on GitHub's
+ubuntu-latest runners; locally needs `playwright install chromium`).
+"""
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+STUDIO = ROOT / "storystudio"
+
+SETS_CYCLE = ["yard", "road", "room.classroom", "forest", "street",
+              "meadow", "room.kitchen", "room.bedroom", "void"]
+ACTORS_CYCLE = ["boy", "woman", "man", "grandma", "postman"]
+ITEMS = ["phone", "gift", "clock", "money", "book", "ball", "flower", "key", "cup", "mic"]
+FURNITURE = ["table", "lamp", "plant", "tv", "sign", "box", "chair", "shelf"]
+CAM_SIZES = ["close", "medium", "full"]
+
+
+def _face_for(text: str, idx: int) -> str:
+    t = text.lower()
+    if any(w in t for w in ("died", "death", "killed", "loss", "sad", "tragedy")):
+        return "sad"
+    if any(w in t for w in ("war", "attack", "angry", "protest", "crisis", "killed")):
+        return "angry"
+    if any(w in t for w in ("win", "won", "great", "amazing", "love", "celebrat", "record")):
+        return "happy"
+    if "?" in text or any(w in t for w in ("wow", "shock", "surpris", "suddenly")):
+        return "shock"
+    return ["curious", "think", "happy", "proud", "smirk"][idx % 5]
+
+
+def _sentences(script: str) -> list[str]:
+    from make_video import sentences
+    parts = sentences(script)
+    if len(parts) < 2:  # fallback: chunk words
+        words = script.split()
+        parts = [" ".join(words[i:i + 12]) for i in range(0, len(words), 12)]
+    return [p for p in parts if p.strip()]
+
+
+def build_story_js(script: str, title: str, aspect: str, duration: float) -> str:
+    sents = _sentences(script)
+    weights = [max(1, len(s.split())) for s in sents]
+    total_w = sum(weights) or 1
+    shots = []
+    t = 0.0
+    for i, s in enumerate(sents):
+        dur = max(1.2, duration * weights[i] / total_w)
+        actor = ACTORS_CYCLE[i % len(ACTORS_CYCLE)]
+        face = _face_for(s, i)
+        shot = {
+            "t": round(t, 2),
+            "vo": s,
+            "set": SETS_CYCLE[i % len(SETS_CYCLE)],
+            "cam": {"on": actor, "size": CAM_SIZES[i % len(CAM_SIZES)], "push": 0.08},
+            "actors": [{"id": actor, "at": [0.6, 0.6], "yaw": 18, "talk": True,
+                        "face": face, "do": [[0, "idle", face, 14]]}],
+        }
+        if i % 4 == 3:  # a second character joins some scenes
+            other = ACTORS_CYCLE[(i + 2) % len(ACTORS_CYCLE)]
+            shot["actors"].append({"id": other, "at": [-0.9, 0.9], "yaw": -20, "face": "happy"})
+        if i % 3 == 1:
+            shot["props"] = [{"name": "item", "item": ITEMS[i % len(ITEMS)], "at": [0.3, 0], "y": 0.7, "scale": 1.8}]
+        elif i % 3 == 2:
+            shot["props"] = [{"name": FURNITURE[i % len(FURNITURE)], "at": [0.8, -0.4], "scale": 1.1}]
+        if i == 1:
+            shot["fx"] = ["sparkle"]
+        shots.append(shot)
+        t += dur
+    words = title.split()
+    thumb_text = [" ".join(words[:2]).upper() or "VIRALFORGE", " ".join(words[2:4]).upper() or "DAILY"]
+    story = {
+        "title": title[:70],
+        "aspect": aspect,
+        "fps": 25,
+        "length": round(duration, 2),
+        "shots": shots,
+        "thumbs": [{
+            "set": "yard",
+            "cam": {"on": "boy", "size": "close"},
+            "actors": [{"id": "boy", "at": [0.4, 0.6], "face": "shock", "pose": "cheeks", "scale": 1.45}],
+            "text": thumb_text,
+            "fx": "focus",
+        }],
+    }
+    shots[-1]["out"] = "fade"
+    return "export default " + json.dumps(story) + ";\n"
+
+
+def _env_with_ffmpeg() -> dict:
+    env = dict(os.environ)
+    local_bin = STUDIO / "bin" / "ffmpeg.exe"
+    if local_bin.exists():  # Windows local test copy (imageio-ffmpeg binary)
+        env["PATH"] = str(local_bin.parent) + os.pathsep + env.get("PATH", "")
+    return env
+
+
+def render_cartoon_video(script: str, title: str, fmt: str, voice: str) -> Path:
+    from make_video import probe_duration, tts_save
+
+    aspect = "9:16" if fmt == "shorts" else "16:9"
+    key = hashlib.sha256((title + script).encode()).hexdigest()[:10]
+    proj = ROOT / "output" / "cartoon_projects" / f"{fmt}_{key}"
+    proj.mkdir(parents=True, exist_ok=True)
+    final = proj / "final.mp4"
+    if final.exists():  # cache: same script+title already rendered
+        return final
+
+    (proj / "script.txt").write_text(script, encoding="utf-8")
+    mp3 = proj / "voice.mp3"
+    tts_save(script, voice, mp3)
+    duration = probe_duration(mp3, script)
+    (proj / "story.js").write_text(build_story_js(script, title, aspect, duration), encoding="utf-8")
+
+    env = _env_with_ffmpeg()
+    py = sys.executable
+    # voice analysis -> voice.wav + voice.json (mouth-sync timings). Tolerate its
+    # Windows temp-cleanup error if outputs were produced.
+    r = subprocess.run([py, str(STUDIO / "scripts" / "analyze_voice.py"), str(proj), str(mp3)],
+                       cwd=str(STUDIO), env=env, timeout=900)
+    if r.returncode != 0 and not ((proj / "voice.json").exists() and (proj / "voice.wav").exists()):
+        raise RuntimeError(f"cartoon voice analysis failed (exit {r.returncode})")
+    # storyboard sanity check before the expensive render
+    r = subprocess.run([py, str(STUDIO / "scripts" / "storyboard.py"), str(proj), "--check"],
+                       cwd=str(STUDIO), env=env, timeout=900,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if r.returncode != 0:
+        raise RuntimeError("cartoon storyboard check failed:\n" + (r.stdout or "")[-2000:])
+    # full render (shot-by-shot; finished shots are cached inside the project)
+    r = subprocess.run([py, str(STUDIO / "scripts" / "render.py"), str(proj),
+                        "--minutes", "20", "--workers", "2", "--no-sfx"],
+                       cwd=str(STUDIO), env=env, timeout=2400)
+    if r.returncode != 0 or not final.exists():
+        raise RuntimeError(f"cartoon render failed (exit {r.returncode}, final.mp4 missing={not final.exists()})")
+    return final
