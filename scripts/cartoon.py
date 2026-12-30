@@ -15,7 +15,16 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-STUDIO = ROOT / "storystudio"
+
+
+def _studio_root() -> Path:
+    # Local dev: storystudio/ subfolder. GitHub repo: engine/vendor/assets/scripts
+    # were uploaded at repo root (drag-upload flattened the folder) — support both.
+    nested = ROOT / "storystudio"
+    return nested if (nested / "scripts" / "render.py").exists() else ROOT
+
+
+STUDIO = _studio_root()
 
 SETS_CYCLE = ["yard", "road", "room.classroom", "forest", "street",
               "meadow", "room.kitchen", "room.bedroom", "void"]
