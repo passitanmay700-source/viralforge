@@ -152,7 +152,7 @@ def render_cartoon_video(script: str, title: str, fmt: str, voice: str) -> Path:
     for workers in (2, 1):
         with open(log_path, "ab") as logf:
             r = subprocess.run([py, str(STUDIO / "scripts" / "render.py"), str(proj),
-                                "--minutes", "25", "--workers", str(workers), "--no-sfx"],
+                                "--minutes", "55", "--workers", str(workers), "--no-sfx"],
                                cwd=str(STUDIO), env=env, timeout=3600,
                                stdout=logf, stderr=subprocess.STDOUT)
         if final.exists():
