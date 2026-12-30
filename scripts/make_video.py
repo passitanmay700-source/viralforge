@@ -63,16 +63,28 @@ def pick_voice() -> str:
 
 
 def tts_save(text: str, voice: str, dest) -> None:
-    """edge-tts with retries — a single network blip must not fail a whole run."""
+    """edge-tts with retries at a slightly slower rate (clearer, less robotic)."""
     last = None
     for attempt in range(3):
         try:
-            asyncio.run(edge_tts.Communicate(text, voice).save(str(dest)))
+            asyncio.run(edge_tts.Communicate(text, voice, rate="-10%").save(str(dest)))
             return
         except Exception as e:
             last = e
             time.sleep(2 * (attempt + 1))
     raise RuntimeError(f"TTS failed after 3 attempts: {last}")
+
+
+def clean_for_tts(text: str) -> str:
+    """Strip symbols/links that a TTS voice would read out as gibberish mid-sentence."""
+    text = re.sub(r"https?://\S+|www\.\S+", " ", text)
+    text = re.sub(r"\S+@\S+", " ", text)
+    for sym, word in [("&", " and "), ("%", " percent "), ("$", " dollars "),
+                      ("+", " plus "), ("=", " equals ")]:
+        text = text.replace(sym, word)
+    text = re.sub(r"[/\\|#*_<>[\]{}~^]", " ", text)
+    text = re.sub(r"([.!?]){2,}", r"\1", text)
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def _font(size: int, bold: bool = True):
@@ -261,7 +273,7 @@ def template_script(topic: dict, fmt: str = "shorts", topics: list[dict] | None 
 
 
 def build_script(topic: dict, fmt: str = "shorts", topics: list[dict] | None = None) -> str:
-    return llm_script(topic, fmt, topics) or template_script(topic, fmt, topics)
+    return clean_for_tts(llm_script(topic, fmt, topics) or template_script(topic, fmt, topics))
 
 
 def make_title(topic: dict, fmt: str = "shorts", topics: list[dict] | None = None) -> str:
