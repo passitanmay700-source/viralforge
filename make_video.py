@@ -12,18 +12,20 @@ Sources are cited in the video description.
 import asyncio
 import hashlib
 import html as html_lib
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
 import textwrap
+import time
 from datetime import date
 from pathlib import Path
 
 import edge_tts
 import requests
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageEnhance, ImageFont
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "output"
@@ -60,6 +62,31 @@ def pick_voice() -> str:
     return pick_voice_for(date.today().isoformat(), voice_list())
 
 
+def tts_save(text: str, voice: str, dest) -> None:
+    """edge-tts with retries at a slightly slower rate (clearer, less robotic)."""
+    last = None
+    for attempt in range(3):
+        try:
+            asyncio.run(edge_tts.Communicate(text, voice, rate="-10%").save(str(dest)))
+            return
+        except Exception as e:
+            last = e
+            time.sleep(2 * (attempt + 1))
+    raise RuntimeError(f"TTS failed after 3 attempts: {last}")
+
+
+def clean_for_tts(text: str) -> str:
+    """Strip symbols/links that a TTS voice would read out as gibberish mid-sentence."""
+    text = re.sub(r"https?://\S+|www\.\S+", " ", text)
+    text = re.sub(r"\S+@\S+", " ", text)
+    for sym, word in [("&", " and "), ("%", " percent "), ("$", " dollars "),
+                      ("+", " plus "), ("=", " equals ")]:
+        text = text.replace(sym, word)
+    text = re.sub(r"[/\\|#*_<>[\]{}~^]", " ", text)
+    text = re.sub(r"([.!?]){2,}", r"\1", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def _font(size: int, bold: bool = True):
     candidates = [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
@@ -80,17 +107,29 @@ def clean(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+_ABBR = ["U.S.A", "U.S", "U.K", "e.g", "i.e", "Dr", "Mr", "Mrs", "Ms", "vs", "etc", "St", "Prof", "Fig", "No"]
+
+
 def sentences(text: str) -> list[str]:
-    parts = re.split(r"(?<=[.!?])\s+", clean(text))
-    return [p.strip() for p in parts if len(p.strip()) > 15]
+    t = clean(text)
+    for i, a in enumerate(_ABBR):  # protect abbreviations like U.S. from sentence splits
+        t = t.replace(a + ".", f"\x00{i}\x00")
+    parts = re.split(r"(?<=[.!?])\s+", t)
+    out = []
+    for p in parts:
+        for i, a in enumerate(_ABBR):
+            p = p.replace(f"\x00{i}\x00", a + ".")
+        if len(p.strip()) > 15:
+            out.append(p.strip())
+    return out
 
 
 def llm_script(topic: dict, fmt: str = "shorts", topics: list[dict] | None = None) -> str | None:
-    key = os.getenv("LLM_API_KEY", "").strip()
+    key = (os.getenv("LLM_API_KEY") or "").strip()
     if not key:
         return None
-    base = os.getenv("LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/")
-    model = os.getenv("LLM_MODEL", "gpt-4o-mini")
+    base = (os.getenv("LLM_BASE_URL") or "https://api.openai.com/v1").rstrip("/")  # empty var (unset in CI) -> default
+    model = os.getenv("LLM_MODEL") or "gpt-4o-mini"
     if fmt == "long":
         items = topics or [topic]
         listing = "\n".join(
@@ -172,8 +211,14 @@ def fetch_article_sentences(topic: dict, limit: int = 8) -> list[str]:
     return out[:limit]
 
 
+_FACT_CACHE: dict[tuple, list[str]] = {}
+
+
 def topic_fact_sentences(topic: dict, limit: int = 6) -> list[str]:
-    """Fact sentences for a topic: RSS summary first, then cited-article sentences."""
+    """Fact sentences for a topic: RSS summary first, then cited-article sentences (cached per run)."""
+    cache_key = (topic.get("link", ""), topic.get("title", ""), limit)
+    if cache_key in _FACT_CACHE:
+        return list(_FACT_CACHE[cache_key])
     title = clean(re.sub(r"\s+-\s+[^-]+$", "", topic["title"]))
     title_words = set(re.findall(r"[a-z0-9]+", title.lower()))
     facts: list[str] = []
@@ -190,7 +235,9 @@ def topic_fact_sentences(topic: dict, limit: int = 6) -> list[str]:
         facts.append(s)
         if len(facts) >= limit:
             break
-    return facts[:limit]
+    result = facts[:limit]
+    _FACT_CACHE[cache_key] = list(result)
+    return result
 
 
 def _clean_title(topic: dict) -> str:
@@ -211,15 +258,22 @@ def template_script(topic: dict, fmt: str = "shorts", topics: list[dict] | None 
             lines.extend(_punct(s) for s in topic_fact_sentences(t, limit=per_topic))
         lines.append("That is today's roundup. Follow for tomorrow's top viral stories.")
         return " ".join(lines)
-    # Shorts: one topic, enough fact sentences for a full ~1 minute narration
-    lines = [f"Here's something happening right now. {_punct(_clean_title(topic))}"]
+    # Shorts: strong first-3-seconds hook (retention = reach), then facts
+    hooks = [
+        "This is blowing up right now.",
+        "Everyone is talking about this.",
+        "Wait till you hear this one.",
+        "Here's the story everyone is sharing today.",
+    ]
+    hook = hooks[int(hashlib.sha256(topic["title"].encode()).hexdigest(), 16) % len(hooks)]
+    lines = [f"{hook} {_punct(_clean_title(topic))}"]
     lines.extend(_punct(s) for s in topic_fact_sentences(topic, limit=6))
     lines.append("We'll keep following this story as it develops.")
     return " ".join(lines)
 
 
 def build_script(topic: dict, fmt: str = "shorts", topics: list[dict] | None = None) -> str:
-    return llm_script(topic, fmt, topics) or template_script(topic, fmt, topics)
+    return clean_for_tts(llm_script(topic, fmt, topics) or template_script(topic, fmt, topics))
 
 
 def make_title(topic: dict, fmt: str = "shorts", topics: list[dict] | None = None) -> str:
@@ -240,7 +294,46 @@ def make_tags(topic: dict, fmt: str = "shorts") -> list[str]:
     return tags
 
 
-def make_description(topic: dict, script: str, fmt: str = "shorts", topics: list[dict] | None = None) -> str:
+_CATEGORY_HASHTAGS = [
+    (["cricket"], ["#cricket", "#sportsnews"]),
+    (["football", "soccer", "fifa"], ["#football", "#sportsnews"]),
+    (["nba", "tennis", "champion", "stadium", "olympic", "match"], ["#sports", "#sportsnews"]),
+    ([" bollywood"], ["#bollywood", "#entertainment"]),
+    (["movie", "film", "actor", "actress", "celebrity", "concert"], ["#entertainment", "#celebritynews"]),
+    (["song", "music", "singer", "album"], ["#music", "#entertainment"]),
+    (["artificial intelligence", " ai ", "robot", "nvidia"], ["#ai", "#technology"]),
+    (["smartphone", "iphone", "software", "tech", "google", "microsoft"], ["#technology", "#technews"]),
+    (["stock", "shares", "market", "finance", "money", "bank"], ["#finance", "#business"]),
+    (["business", "economy", "gold", "oil", "price", "trade"], ["#business", "#economy"]),
+    (["space", "mars", "nasa", "planet", "rocket"], ["#space", "#science"]),
+    (["climate", "science", "scientists", "discovery"], ["#science", "#discovery"]),
+    (["health", "disease", "vaccine", "cancer", "patients"], ["#health", "#healthnews"]),
+    (["storm", "flood", "earthquake", "heatwave", "weather", "rain"], ["#weather", "#worldnews"]),
+    (["war", "president", "election", "minister", "government", "military", "attack"], ["#worldnews", "#politics"]),
+]
+
+
+def make_hashtags(topic: dict, fmt: str = "shorts", topics: list[dict] | None = None) -> list[str]:
+    """Topic-aware hashtags (max 15): base + matching category/niche tags."""
+    items = topics or [topic]
+    text = " " + " ".join(
+        (t.get("title", "") + " " + t.get("summary", "") + " " + t.get("query", "")).lower()
+        for t in items
+    ) + " "
+    tags: list[str] = ["#shorts", "#viral", "#trending"] if fmt == "shorts" else ["#viral", "#trending", "#news"]
+    for keywords, hash_tags in _CATEGORY_HASHTAGS:
+        if any(k in text for k in keywords):
+            for h in hash_tags:
+                if h not in tags:
+                    tags.append(h)
+    for h in ["#news", "#dailyupdate", "#breakingnews", "#shortsfeed" if fmt == "shorts" else "#mustwatch"]:
+        if h not in tags:
+            tags.append(h)
+    return tags[:15]
+
+
+def make_description(topic: dict, script: str, fmt: str = "shorts", topics: list[dict] | None = None,
+                     image_sources: list[str] | None = None) -> str:
     if fmt == "long" and topics:
         sources = "\n".join(
             f"{i+1}. {t['title']}\n   Source: {t.get('link','')}" for i, t in enumerate(topics)
@@ -252,28 +345,127 @@ def make_description(topic: dict, script: str, fmt: str = "shorts", topics: list
     tail = (
         "\nNarration and on-screen visuals in this video were generated for this channel: "
         "the script was written from the cited news source(s), the voice is a free neural TTS voice, "
-        "and the visuals are original generated slides. No copyrighted footage is used.\n"
+        "and the visuals are original generated slides with free-license images. No copyrighted footage is used.\n"
     )
-    hashtags = "#shorts #viral #news" if fmt == "shorts" else "#viral #news #trending"
-    return f"{head}{sources}\n{tail}\n{hashtags}"
+    credits = ""
+    if image_sources:
+        credits = "\nImages (free licenses, via Openverse/Wikimedia):\n" + "\n".join(
+            f"- {u}" for u in list(dict.fromkeys(image_sources))[:6]
+        ) + "\n"
+    hashtags = " ".join(make_hashtags(topic, fmt, topics))
+    return f"{head}{sources}\n{tail}{credits}\n{hashtags}"
 
 
-def render_slide(text: str, idx: int, total: int, topic: dict, path: Path, size: tuple[int, int] = PORTRAIT) -> None:
+_STOPWORDS = {
+    "with", "from", "this", "that", "after", "over", "amid", "says", "said", "will", "would",
+    "have", "has", "had", "are", "was", "were", "been", "their", "they", "them", "then",
+    "than", "into", "about", "against", "under", "first", "new", "now", "more", "most",
+}
+
+
+def _keywords(text: str, n: int = 4) -> list[str]:
+    out: list[str] = []
+    for w in re.findall(r"[A-Za-z][A-Za-z'-]{3,}", (text or "").lower()):
+        w = w.strip("'-")
+        if w not in _STOPWORDS and w not in out:
+            out.append(w)
+        if len(out) >= n:
+            break
+    return out
+
+
+def _save_valid_image(data: bytes, dest: Path) -> bool:
+    try:
+        im = Image.open(io.BytesIO(data))
+        im.verify()
+        im = Image.open(io.BytesIO(data)).convert("RGB")
+        if min(im.size) < 200:
+            return False
+        im.save(dest, "JPEG", quality=85)
+        return True
+    except Exception:
+        return False
+
+
+def fetch_scene_image(queries: list[str], dest: Path) -> str | None:
+    """Download a free-license photo for a scene (Openverse, then Wikimedia).
+
+    Returns the image's source page URL for attribution, or None (caller
+    falls back to the generated gradient slide).
+    """
+    headers = {"User-Agent": "ViralForge/1.0 (educational video generator)"}
+    for q in queries:
+        if not q:
+            continue
+        try:
+            r = requests.get("https://api.openverse.org/v1/images/",
+                             params={"q": q, "page_size": 5}, headers=headers, timeout=25)
+            r.raise_for_status()
+            for it in r.json().get("results", []):
+                url = it.get("url") or ""
+                if not url:
+                    continue
+                try:
+                    img = requests.get(url, headers=headers, timeout=25)
+                    if img.status_code == 200 and len(img.content) <= 8_000_000 and _save_valid_image(img.content, dest):
+                        return it.get("foreign_landing_url") or url
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        try:
+            r = requests.get("https://commons.wikimedia.org/w/api.php", params={
+                "action": "query", "format": "json", "generator": "search",
+                "gsrsearch": q, "gsrnamespace": 6, "gsrlimit": 5,
+                "prop": "imageinfo", "iiprop": "url", "iiurlwidth": 1280,
+            }, headers=headers, timeout=25)
+            r.raise_for_status()
+            pages = r.json().get("query", {}).get("pages", {})
+            for p in pages.values():
+                ii = (p.get("imageinfo") or [{}])[0]
+                url = ii.get("thumburl") or ii.get("url") or ""
+                if not url:
+                    continue
+                try:
+                    img = requests.get(url, headers=headers, timeout=25)
+                    if img.status_code == 200 and len(img.content) <= 8_000_000 and _save_valid_image(img.content, dest):
+                        return ii.get("descriptionurl") or url
+                except Exception:
+                    continue
+        except Exception:
+            pass
+    return None
+
+
+def render_slide(text: str, idx: int, total: int, topic: dict, path: Path, size: tuple[int, int] = PORTRAIT,
+                 bg_image: Path | None = None) -> None:
     """One generated slide. Portrait for Shorts, landscape for long videos."""
     Wd, Ht = size
     landscape = Wd > Ht
-    seed = int(hashlib.sha256(text.encode()).hexdigest(), 16)
-    hue_colors = [((seed >> i) & 0xFF) for i in (0, 8, 16)]
-    top = (18 + hue_colors[0] % 40, 24 + hue_colors[1] % 40, 48 + hue_colors[2] % 60)
-    bottom = (8, 10, 26)
-    img = Image.new("RGB", (Wd, Ht))
-    px = img.load()
-    for y in range(Ht):
-        t = y / Ht
-        c = tuple(int(top[i] * (1 - t) + bottom[i] * t) for i in range(3))
-        for x in range(0, Wd, 4):  # step 4 for speed; resize smooths it
-            px[x, y] = c
-    img = img.resize((Wd, Ht))
+    img = None
+    if bg_image is not None and Path(bg_image).exists():
+        try:
+            src = Image.open(bg_image).convert("RGB")
+            scale = max(Wd / src.width, Ht / src.height)
+            src = src.resize((max(Wd, int(src.width * scale)), max(Ht, int(src.height * scale))))
+            left, topc = (src.width - Wd) // 2, (src.height - Ht) // 2
+            img = src.crop((left, topc, left + Wd, topc + Ht))
+            img = ImageEnhance.Brightness(img).enhance(0.5)  # darken so text stays readable
+        except Exception:
+            img = None
+    if img is None:
+        seed = int(hashlib.sha256(text.encode()).hexdigest(), 16)
+        hue_colors = [((seed >> i) & 0xFF) for i in (0, 8, 16)]
+        top = (18 + hue_colors[0] % 40, 24 + hue_colors[1] % 40, 48 + hue_colors[2] % 60)
+        bottom = (8, 10, 26)
+        img = Image.new("RGB", (Wd, Ht))
+        px = img.load()
+        for y in range(Ht):
+            t = y / Ht
+            c = tuple(int(top[i] * (1 - t) + bottom[i] * t) for i in range(3))
+            for x in range(0, Wd, 4):  # step 4 for speed; resize smooths it
+                px[x, y] = c
+        img = img.resize((Wd, Ht))
     d = ImageDraw.Draw(img, "RGBA")
     # decorative circles (original generated art), positioned relatively
     short_side = min(Wd, Ht)
@@ -296,10 +488,11 @@ def render_slide(text: str, idx: int, total: int, topic: dict, path: Path, size:
     lines = textwrap.wrap(text, width=40 if landscape else 22)[: 8 if landscape else 10]
     y = int(Ht * 0.22)
     for ln in lines:
+        d.text((margin + 3, y + 3), ln, font=font, fill=(0, 0, 0))  # shadow for photo backgrounds
         d.text((margin, y), ln, font=font, fill=(255, 255, 255))
         y += font_size + 22
     d.text((margin, Ht - int(Ht * 0.07)), f"Source: {topic.get('source_domain','news')}", font=_font(30, bold=False), fill=(180, 180, 200))
-    img.save(path, "PNG")
+    img.save(path, "JPEG" if str(path).lower().endswith((".jpg", ".jpeg")) else "PNG", quality=88)
 
 
 def find_tool(name: str):
@@ -339,50 +532,107 @@ def render_video(topic: dict, script: str, workdir: Path, voice: str | None = No
     voice = voice or pick_voice()  # rotating male/female mix, one per day
     print(f"[make_video] voice: {voice} format: {fmt}")
     audio = workdir / "voice.mp3"
-    asyncio.run(edge_tts.Communicate(script, voice).save(str(audio)))
+    tts_save(script, voice, audio)
     duration = probe_duration(audio, script)
 
     size = LANDSCAPE if fmt == "long" else PORTRAIT
+    Wd, Ht = size
     max_scenes = 30 if fmt == "long" else 8
     scenes = sentences(script)[:max_scenes] or [script]
     # distribute time by scene length
     weights = [len(s) for s in scenes]
     total_w = sum(weights) or 1
-    concat_list = workdir / "slides.txt"
-    lines = []
-    for i, scene in enumerate(scenes):
-        slide = workdir / f"slide_{i:02d}.png"
-        render_slide(scene, i, len(scenes), topic, slide, size=size)
-        dur = max(2.0, duration * weights[i] / total_w)
-        lines.append(f"file '{slide}'\nduration {dur:.3f}")
-    lines.append(f"file '{workdir / f'slide_{len(scenes)-1:02d}.png'}'")  # last frame hold for demuxer
-    concat_list.write_text("\n".join(lines), encoding="utf-8")
 
+    # Animated scenes: relevant free-license photo (fallback generated slide),
+    # slow zoompan + fade in/out per scene, then concat and mux narration.
+    topic_query = " ".join(_keywords(topic["title"], 4))
+    segment_paths: list[Path] = []
+    image_sources: list[str] = []
+    for i, scene in enumerate(scenes):
+        dur = max(2.0, duration * weights[i] / total_w)
+        slide = workdir / f"slide_{i:02d}.png"
+        img_dest = workdir / f"img_{i:02d}.jpg"
+        queries = [q for q in dict.fromkeys([" ".join(_keywords(scene, 4)), topic_query]) if q]
+        page = fetch_scene_image(queries, img_dest)
+        if page:
+            image_sources.append(page)
+        render_slide(scene, i, len(scenes), topic, slide, size=size,
+                     bg_image=img_dest if img_dest.exists() else None)
+        frames = max(1, int(round(dur * 30)))
+        seg = workdir / f"seg_{i:02d}.mp4"
+        vf = (
+            f"scale={Wd * 2}:{Ht * 2},"
+            f"zoompan=z='1+0.15*on/{frames}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={Wd}x{Ht}:fps=30,"
+            f"fade=t=in:st=0:d=0.4,fade=t=out:st={max(0.0, dur - 0.4):.2f}:d=0.4,format=yuv420p"
+        )
+        cmd = [ffmpeg, "-y", "-loop", "1", "-framerate", "30", "-i", str(slide),
+               "-vf", vf, "-t", f"{dur:.3f}", "-c:v", "libx264", "-preset", "veryfast", str(seg)]
+        try:
+            subprocess.run(cmd, check=True, timeout=900, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            # Fallback: static scene (no zoom) if zoompan fails on this platform
+            subprocess.run(
+                [ffmpeg, "-y", "-loop", "1", "-framerate", "30", "-i", str(slide),
+                 "-vf", "fps=30,format=yuv420p", "-t", f"{dur:.3f}",
+                 "-c:v", "libx264", "-preset", "veryfast", str(seg)],
+                check=True, timeout=900, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        segment_paths.append(seg)
+    (workdir / "image_sources.json").write_text(json.dumps(image_sources), encoding="utf-8")
+
+    concat_list = workdir / "segments.txt"
+    concat_list.write_text("\n".join(f"file '{s}'" for s in segment_paths), encoding="utf-8")
     final = workdir / "video.mp4"
     subprocess.run(
         [ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", str(concat_list), "-i", str(audio),
-         "-vf", "fps=30,format=yuv420p", "-c:v", "libx264", "-preset", "veryfast",
-         "-c:a", "aac", "-shortest", str(final)],
+         "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-shortest", str(final)],
         check=True, timeout=1200,
     )
     return final
 
 
-def make_video(topic: dict, fmt: str = "shorts", topics: list[dict] | None = None) -> dict:
-    """Render one video. fmt='shorts' (9:16, ~1 min) or fmt='long' (16:9 roundup, ~3-5 min)."""
+def make_video(topic: dict, fmt: str = "shorts", topics: list[dict] | None = None, style: str = "cartoon") -> dict:
+    """Render one video. fmt='shorts' (9:16, ~1 min) or fmt='long' (16:9 roundup, ~3-5 min).
+
+    style='cartoon' (default): 2D cartoon via the story-animation-studio engine.
+    style='slides': photo + zoompan slides (previous style, kept as fallback).
+    """
     script = build_script(topic, fmt, topics)
     workdir = OUT / f"latest_{fmt}"
     voice = pick_voice()
-    video = render_video(topic, script, workdir, voice=voice, fmt=fmt)
+    if style == "cartoon":
+        from cartoon import render_cartoon_video
+        video = render_cartoon_video(script, _clean_title(topic)[:70], fmt, voice)
+        thumbs = sorted(video.parent.glob("thumbnail_*.jpg"))
+        thumbnail_path = str(thumbs[0]) if thumbs else None
+        image_sources = []
+    else:
+        video = render_video(topic, script, workdir, voice=voice, fmt=fmt)
+        thumbnail_path = None
+        if fmt == "long":
+            # Clickable thumbnail for long videos: big title over the first scene photo
+            thumb = workdir / "thumbnail.jpg"  # JPEG keeps thumbnails well under YouTube's 2MB limit
+            first_img = workdir / "img_00.jpg"
+            render_slide(_clean_title(topic)[:90], 0, 1, topic, thumb, size=(1280, 720),
+                         bg_image=first_img if first_img.exists() else None)
+            thumbnail_path = str(thumb)
+        sources_file = workdir / "image_sources.json"
+        image_sources = json.loads(sources_file.read_text(encoding="utf-8")) if sources_file.exists() else []
+    hashtags = make_hashtags(topic, fmt, topics)
+    tags = list(dict.fromkeys(make_tags(topic, fmt) + [h.lstrip("#") for h in hashtags]))[:15]
     meta = {
         "format": fmt,
+        "style": style,
         "voice": voice,
         "title": make_title(topic, fmt, topics),
-        "description": make_description(topic, script, fmt, topics),
-        "tags": make_tags(topic, fmt),
+        "description": make_description(topic, script, fmt, topics, image_sources=image_sources),
+        "hashtags": hashtags,
+        "image_sources": image_sources,
+        "tags": tags,
         "category_id": "25" if fmt == "long" else "27",  # News & Politics / Education
         "script": script,
         "script_words": len(script.split()),
+        "thumbnail_path": thumbnail_path,
         "video_path": str(video),
         "topic": topic,
         "topics": topics or [topic],
