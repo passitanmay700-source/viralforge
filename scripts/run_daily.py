@@ -3,6 +3,9 @@
 Default daily plan (overridable): 4 Shorts + 2 Long videos = 6 uploads/day,
 which fits the free YouTube API quota (10,000 units/day; ~1,600 per upload).
 
+Style default is cartoon (2D cartoon engine in storystudio/); --style slides
+falls back to the photo+zoom slides renderer.
+
 Usage:
   python scripts/run_daily.py                                   # 4 Shorts + 2 Long, upload (private by default)
   python scripts/run_daily.py --shorts-count 2 --longs-count 1  # custom counts
@@ -10,6 +13,10 @@ Usage:
   python scripts/run_daily.py --format long --longs-count 1     # only Long(s)
   python scripts/run_daily.py --dry-run                         # render only, never upload (safe first test)
   python scripts/run_daily.py --privacy public
+
+Resilience: each video is attempted independently. If one render/upload fails,
+the run logs it, records it in output/failures.json, and continues with the
+remaining videos (a quota-exceeded error stops the loop cleanly instead).
 """
 import argparse
 import json
@@ -46,9 +53,10 @@ def main() -> int:
     if not plan:
         print("Nothing to do: counts/format produce zero videos.")
         return 2
-    print(f"PLAN: {len(plan)} videos ({plan.count('shorts')} Shorts + {plan.count('long')} Long)")
+    print(f"PLAN: {len(plan)} videos ({plan.count('shorts')} Shorts + {plan.count('long')} Long) style={args.style}")
 
-    uploaded = []
+    uploaded: list[dict] = []
+    failures: list[dict] = []
 
     def est_words(t: dict) -> int:
         return len(t["title"].split()) + sum(
@@ -57,46 +65,58 @@ def main() -> int:
 
     for idx, fmt in enumerate(plan, 1):
         label = f"{fmt} {idx}"
-        if fmt == "long":
-            topics = pick_topics(5)
-            if not os.getenv("LLM_API_KEY"):
-                # Length guard: extend the roundup until ~450+ sourced words (~3+ min)
-                est = sum(est_words(t) for t in topics)
-                while est < 450 and len(topics) < 8:
-                    extra = pick_topics(2)
-                    topics += extra
-                    est += sum(est_words(t) for t in extra)
-                print(f"[{label}] estimated sourced words: {est}")
-            topic = topics[0]
-            print(f"TOPIC[{label}]: roundup of {len(topics)} - first: {topic['title']}")
-            meta = make_video(topic, fmt="long", topics=topics, style=args.style)
-        else:
-            topic = pick_topic()
-            if not os.getenv("LLM_API_KEY"):
-                # Length guard: re-pick (max 6 tries) until a topic has enough
-                # sourced fact sentences for a full ~1-minute Short.
-                tries = 0
-                while len(topic_fact_sentences(topic, limit=6)) < 5 and tries < 5:
-                    tries += 1
-                    print(f"[{label}] topic facts too thin, re-picking ({tries}/5)...")
-                    topic = pick_topic()
-            print(f"TOPIC[{label}]: {topic['title']}")
-            meta = make_video(topic, fmt="shorts", style=args.style)
-        print(f"[{label}] VIDEO: {meta['video_path']}")
-        print(f"[{label}] TITLE: {meta['title']}")
-        print(f"[{label}] WORDS: {meta['script_words']}")
-        if args.dry_run:
-            print(f"[{label}] DRY RUN: upload skipped.")
-            continue
-        video_id = upload(meta, args.privacy)
-        uploaded.append({"format": fmt, "video_id": video_id, "url": f"https://youtu.be/{video_id}"})
+        try:
+            if fmt == "long":
+                topics = pick_topics(5)
+                if not os.getenv("LLM_API_KEY"):
+                    # Length guard: extend the roundup until ~450+ sourced words (~3+ min)
+                    est = sum(est_words(t) for t in topics)
+                    while est < 450 and len(topics) < 8:
+                        extra = pick_topics(2)
+                        topics += extra
+                        est += sum(est_words(t) for t in extra)
+                    print(f"[{label}] estimated sourced words: {est}")
+                topic = topics[0]
+                print(f"TOPIC[{label}]: roundup of {len(topics)} - first: {topic['title']}")
+                meta = make_video(topic, fmt="long", topics=topics, style=args.style)
+            else:
+                topic = pick_topic()
+                if not os.getenv("LLM_API_KEY"):
+                    # Length guard: re-pick (max 6 tries) until a topic has enough
+                    # sourced fact sentences for a full ~1-minute Short.
+                    tries = 0
+                    while len(topic_fact_sentences(topic, limit=6)) < 5 and tries < 5:
+                        tries += 1
+                        print(f"[{label}] topic facts too thin, re-picking ({tries}/5)...")
+                        topic = pick_topic()
+                print(f"TOPIC[{label}]: {topic['title']}")
+                meta = make_video(topic, fmt="shorts", style=args.style)
+            print(f"[{label}] VIDEO: {meta['video_path']}")
+            print(f"[{label}] TITLE: {meta['title']}")
+            print(f"[{label}] WORDS: {meta['script_words']}")
+            if args.dry_run:
+                print(f"[{label}] DRY RUN: upload skipped.")
+                continue
+            video_id = upload(meta, args.privacy)
+            uploaded.append({"format": fmt, "video_id": video_id, "url": f"https://youtu.be/{video_id}"})
+        except Exception as e:
+            msg = str(e)
+            print(f"[{label}] FAILED: {msg[:600]}")
+            failures.append({"label": label, "error": msg[:600]})
+            if "quota" in msg.lower() or "dailylimit" in msg.lower():
+                print(f"[{label}] YouTube quota exhausted for today — stopping cleanly (uploaded so far: {len(uploaded)}).")
+                break
 
     out = Path(__file__).resolve().parent.parent / "output"
     (out / "uploaded.json").write_text(json.dumps(uploaded, indent=2), encoding="utf-8")
+    (out / "failures.json").write_text(json.dumps(failures, indent=2), encoding="utf-8")
     if args.dry_run:
         print("DRY RUN: uploads skipped. Videos + metadata saved in output/.")
     else:
-        print(f"UPLOADED: {json.dumps(uploaded)}")
+        print(f"UPLOADED ({len(uploaded)}): {json.dumps(uploaded)}")
+    if failures:
+        print(f"FAILURES ({len(failures)}): {json.dumps(failures)}")
+        return 1
     return 0
 
 
