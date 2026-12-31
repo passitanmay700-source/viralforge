@@ -1,0 +1,105 @@
+name: ViralForge Daily Matrix (parallel cloud)
+
+# One GitHub machine per video, all 6 at once (4 Shorts + 2 Longs).
+# Daily schedule lives HERE (03:45 UTC); the main daily.yml is manual-only
+# now to avoid double uploads. Each leg renders and uploads exactly 1 video.
+
+on:
+  schedule:
+    - cron: "45 3 * * *"
+  workflow_dispatch:
+    inputs:
+      privacy:
+        description: "Upload privacy"
+        type: choice
+        default: private
+        options: [private, unlisted, public]
+      dry_run:
+        description: "Make the video but do NOT upload"
+        type: boolean
+        default: false
+      style:
+        description: "cartoon (default) or slides fallback"
+        type: choice
+        default: cartoon
+        options: [cartoon, slides]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: viralforge-daily-matrix
+  cancel-in-progress: false
+
+jobs:
+  render-one:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        include:
+          - {fmt: shorts, idx: 0}
+          - {fmt: shorts, idx: 1}
+          - {fmt: shorts, idx: 2}
+          - {fmt: shorts, idx: 3}
+          - {fmt: long, idx: 4}
+          - {fmt: long, idx: 5}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install ffmpeg + fonts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
+
+      - name: Install Python deps
+        run: pip install -r requirements.txt
+
+      - name: Install Playwright chromium (cartoon engine)
+        run: python -m playwright install --with-deps chromium
+
+      - name: Restore already-used topics
+        run: mkdir -p output
+      - uses: actions/cache@v4
+        with:
+          path: output/seen.json
+          key: viralforge-seen-matrix-${{ github.run_id }}-${{ matrix.idx }}
+          restore-keys: viralforge-seen-
+
+      - name: Make + upload one video (${{ matrix.fmt }} #${{ matrix.idx }})
+        env:
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          UPLOAD_PRIVACY: ${{ inputs.privacy || vars.UPLOAD_PRIVACY || 'private' }}
+          NEWS_QUERIES: ${{ vars.NEWS_QUERIES }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_BASE_URL: ${{ vars.LLM_BASE_URL }}
+          LLM_MODEL: ${{ vars.LLM_MODEL }}
+          TTS_VOICES: ${{ vars.TTS_VOICES }}
+          TTS_VOICE: ${{ vars.TTS_VOICE }}
+          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+          ELEVENLABS_VOICE_ID: ${{ vars.ELEVENLABS_VOICE_ID }}
+        run: |
+          STYLE="${{ inputs.style || vars.VIDEO_STYLE || 'cartoon' }}"
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            python scripts/run_daily.py --format "${{ matrix.fmt }}" --style "$STYLE" --seed-offset "${{ matrix.idx }}" --shorts-count 1 --longs-count 1 --dry-run
+          else
+            python scripts/run_daily.py --format "${{ matrix.fmt }}" --style "$STYLE" --seed-offset "${{ matrix.idx }}" --shorts-count 1 --longs-count 1
+          fi
+
+      - name: Save video + metadata as artifact (backup copy)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: viralforge-matrix-${{ matrix.fmt }}-${{ matrix.idx }}-${{ github.run_id }}
+          path: output/
+          if-no-files-found: ignore
+          retention-days: 14
