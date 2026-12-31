@@ -169,10 +169,17 @@ def llm_script(topic: dict, fmt: str = "shorts", topics: list[dict] | None = Non
         listing = "\n".join(
             f"{i+1}. Headline: {t['title']}\n   Summary: {t.get('summary','')}" for i, t in enumerate(items)
         )
+        arc = (
+            "Tell ONE main storyline only: hook sentence first, then setting, then escalating beats in order, "
+            "a mid-story open loop, and a short ironic twist/payoff as the final line. "
+            if len(items) == 1 else
+            "in order, one short segment per story, as an engaging entertainment show. "
+        )
         prompt = (
             "Write a 3-5 minute horizontal-video narration script for a United States audience in clear American English "
             "(about 650-750 words, plain text only, no markdown, no stage directions) covering these trending stories "
-            "in order, one short segment per story, as an engaging entertainment show. Start with a strong hook. "
+            + arc +
+            "Start with a strong hook. "
             "Near the middle, add one open-loop line that makes viewers keep watching, without inventing facts. "
             "Add only facts supported by the headlines/summaries - do not invent numbers, quotes, or causes. "
             "End with a neutral closing line inviting viewers to follow for tomorrow's roundup. Keep sentences short.\n\n"
@@ -346,6 +353,19 @@ def _best_hook_line(title: str) -> str:
 def template_script(topic: dict, fmt: str = "shorts", topics: list[dict] | None = None) -> str:
     if fmt == "long":
         items = topics or [topic]
+        if len(items) == 1:
+            # Single main storyline: hook -> setting -> escalation -> twist (no roundup segments)
+            t = items[0]
+            facts = [_punct(s) for s in topic_fact_sentences(t, limit=16)]
+            lines = [_best_hook_line(_clean_title(t))]
+            if facts:
+                lines.append(facts[0])  # setting: first fact
+                rest = facts[1:]
+                if len(rest) >= 4:  # mid-story open loop before the escalation peaks
+                    rest.insert(len(rest) // 2, "But it only got stranger from there.")
+                lines.extend(rest)
+            lines.append("And nobody saw that ending coming.")
+            return " ".join(lines)
         lines = ["Welcome back! Here are today's most viral entertainment stories everyone is talking about."]
         per_topic = 6 if len(items) > 1 else 12
         for i, t in enumerate(items, 1):
@@ -804,6 +824,12 @@ def make_video(topic: dict, fmt: str = "shorts", topics: list[dict] | None = Non
         video = render_cartoon_video(script, _clean_title(topic)[:70], fmt, voice)
         thumbs = sorted(video.parent.glob("thumbnail_*.jpg"))
         thumbnail_path = str(thumbs[0]) if thumbs else None
+        image_sources = []
+    elif style in ("stickman", "roblox"):
+        from stickman import render_stickman_video
+        video = render_stickman_video(script, _clean_title(topic)[:70], fmt, voice, kind=style, workdir=workdir)
+        thumb = workdir / "thumbnail.jpg"
+        thumbnail_path = str(thumb) if thumb.exists() else None
         image_sources = []
     else:
         video = render_video(topic, script, workdir, voice=voice, fmt=fmt)

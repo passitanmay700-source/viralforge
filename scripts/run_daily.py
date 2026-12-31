@@ -27,7 +27,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from make_video import make_video, topic_fact_sentences  # noqa: E402
-from trend_scan import pick_topic, pick_topics  # noqa: E402
+from trend_scan import pick_topic  # noqa: E402
 from upload_youtube import upload  # noqa: E402
 
 
@@ -60,28 +60,16 @@ def main() -> int:
     uploaded: list[dict] = []
     failures: list[dict] = []
 
-    def est_words(t: dict) -> int:
-        return len(t["title"].split()) + sum(
-            len(s.split()) for s in topic_fact_sentences(t, limit=6)
-        )
-
     for idx, fmt in enumerate(plan, 1):
         label = f"{fmt} {idx}"
         eff_style = ["cartoon", "stickman", "roblox"][((idx - 1) + args.seed_offset) % 3] if args.style == "mix" else args.style
         print(f"[{label}] style={eff_style}")
         try:
             if fmt == "long":
-                topics = pick_topics(5, seed_offset=args.seed_offset)
-                if not os.getenv("LLM_API_KEY"):
-                    # Length guard: extend the roundup until ~450+ sourced words (~3+ min)
-                    est = sum(est_words(t) for t in topics)
-                    while est < 450 and len(topics) < 8:
-                        extra = pick_topics(2)
-                        topics += extra
-                        est += sum(est_words(t) for t in extra)
-                    print(f"[{label}] estimated sourced words: {est}")
-                topic = topics[0]
-                print(f"TOPIC[{label}]: roundup of {len(topics)} - first: {topic['title']}")
+                # ONE main storyline per Long (hero/topic -> escalation -> twist), not a roundup
+                topic = pick_topic(seed_offset=args.seed_offset)
+                topics = [topic]
+                print(f"TOPIC[{label}]: main story - {topic['title']}")
                 meta = make_video(topic, fmt="long", topics=topics, style=eff_style)
             else:
                 topic = pick_topic(seed_offset=args.seed_offset)
