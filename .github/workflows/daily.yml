@@ -22,10 +22,10 @@ on:
         default: both
         options: [both, shorts, long]
       style:
-        description: "cartoon = 2D cartoon engine (default); slides = photo+zoom slides (fallback)"
+        description: "mix = rotate cartoon/stickman/roblox per video (default)"
         type: choice
-        default: cartoon
-        options: [cartoon, slides]
+        default: mix
+        options: [mix, cartoon, stickman, roblox, slides]
       shorts_count:
         description: "Shorts to make (max 6/day total uploads on free API quota)"
         type: choice
@@ -67,6 +67,11 @@ jobs:
       - name: Install Playwright chromium (cartoon engine)
         run: python -m playwright install --with-deps chromium
 
+      - name: Generate 3D backgrounds (stickman/roblox styles)
+        run: |
+          python scripts/make_bg3d.py "9:16"
+          python scripts/make_bg3d.py "16:9"
+
       - name: Restore already-used topics
         run: mkdir -p output
       - uses: actions/cache@v4
@@ -91,7 +96,7 @@ jobs:
           ELEVENLABS_VOICE_ID: ${{ vars.ELEVENLABS_VOICE_ID }}
         run: |
           FORMAT="${{ inputs.format || vars.VIDEO_FORMAT || 'both' }}"
-          STYLE="${{ inputs.style || vars.VIDEO_STYLE || 'cartoon' }}"
+          STYLE="${{ inputs.style || vars.VIDEO_STYLE || 'mix' }}"
           SHORTS_N="${{ inputs.shorts_count || vars.SHORTS_PER_DAY || '4' }}"
           LONGS_N="${{ inputs.longs_count || vars.LONGS_PER_DAY || '2' }}"
           if [ "${{ inputs.dry_run }}" = "true" ]; then

@@ -19,10 +19,10 @@ on:
         type: boolean
         default: false
       style:
-        description: "cartoon (default) or slides fallback"
+        description: "mix = rotate cartoon/stickman/roblox per leg (default)"
         type: choice
-        default: cartoon
-        options: [cartoon, slides]
+        default: mix
+        options: [mix, cartoon, stickman, roblox, slides]
 
 permissions:
   contents: read
@@ -65,6 +65,11 @@ jobs:
       - name: Install Playwright chromium (cartoon engine)
         run: python -m playwright install --with-deps chromium
 
+      - name: Generate 3D backgrounds (stickman/roblox styles)
+        run: |
+          python scripts/make_bg3d.py "9:16"
+          python scripts/make_bg3d.py "16:9"
+
       - name: Restore already-used topics
         run: mkdir -p output
       - uses: actions/cache@v4
@@ -88,7 +93,7 @@ jobs:
           ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
           ELEVENLABS_VOICE_ID: ${{ vars.ELEVENLABS_VOICE_ID }}
         run: |
-          STYLE="${{ inputs.style || vars.VIDEO_STYLE || 'cartoon' }}"
+          STYLE="${{ inputs.style || vars.VIDEO_STYLE || 'mix' }}"
           if [ "${{ inputs.dry_run }}" = "true" ]; then
             python scripts/run_daily.py --format "${{ matrix.fmt }}" --style "$STYLE" --seed-offset "${{ matrix.idx }}" --shorts-count 1 --longs-count 1 --dry-run
           else
