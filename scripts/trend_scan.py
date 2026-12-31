@@ -9,6 +9,7 @@ import json
 import os
 import re
 import sys
+import time
 import xml.etree.ElementTree as ET
 from datetime import date
 from pathlib import Path
@@ -26,12 +27,10 @@ def strip_html(text: str) -> str:
 
 
 # Direct publisher RSS feeds have real summaries (better than Google News search snippets).
-DIRECT_FEEDS = [
-    "https://feeds.bbci.com/news/world/rss.xml",
-    "https://feeds.bbci.com/news/technology/rss.xml",
-    "https://feeds.bbci.com/news/business/rss.xml",
-    "https://www.aljazeera.com/xml/rss/all.xml",
-    "https://feeds.npr.org/1001/rss.xml",
+DIRECT_FEEDS = [  # (url, label) — entertainment channel positioning
+    ("https://feeds.bbci.com/news/entertainment_and_arts/rss.xml", "entertainment"),
+    ("https://feeds.npr.org/1001/rss.xml", "entertainment"),
+    ("https://www.aljazeera.com/xml/rss/all.xml", "world news"),
 ]
 
 
@@ -68,6 +67,9 @@ def topic_hash(title: str) -> str:
     return hashlib.sha256(title.lower().strip().encode()).hexdigest()[:16]
 
 
+_POOL_CACHE: dict = {"at": 0.0, "candidates": [], "errors": []}
+
+
 def viral_score(c: dict) -> int:
     """Click/share potential: numbers, records, questions, surprising events."""
     t = c["title"].lower()
@@ -87,37 +89,51 @@ def viral_score(c: dict) -> int:
 
 
 def _scored_pool():
-    # Default: EVERYTHING viral - all categories, no specific niche
+    # Default: ENTERTAINMENT channel — all good viral genres, entertainment-first
     default_queries = ("viral entertainment videos,bollywood entertainment news,funny viral moments,"
-                       "celebrity entertainment news,sports highlights cricket football,technology news,"
-                       "business news,science facts,health news,animal videos viral,motivational stories,"
-                       "amazing facts today,trending stories,HardToonz")
+                       "comedy viral videos,celebrity entertainment news,viral music dance videos,"
+                       "movie trailer film news,web series trending shows,sports highlights cricket football,"
+                       "gaming esports highlights,viral food street food,animal videos viral,"
+                       "motivational stories,amazing facts today,space discovery science news,HardToonz,"
+                       "trending entertainment stories")
     queries = [q.strip() for q in (os.getenv("NEWS_QUERIES") or default_queries).split(",") if q.strip()]
     seen = set(load_seen())
-    candidates: list[dict] = []
-    errors = []
-    for q in queries:
-        try:
-            url = ("https://news.google.com/rss/search?q=" + quote_plus(q)
-                   + "&hl=en-US&gl=US&ceid=US:en")
-            candidates.extend(fetch_url(url, q))
-        except Exception as e:  # keep going if one feed fails
-            errors.append(f"{q}: {e}")
-    for url in DIRECT_FEEDS:
-        try:
-            candidates.extend(fetch_url(url, "world news"))
-        except Exception as e:
-            errors.append(f"{url}: {e}")
+    # Cache fetched candidates for 10 min within a run (many picks per run would
+    # otherwise re-fetch every feed each time); seen-filtering still applies per pick.
+    cache = _POOL_CACHE
+    if cache["candidates"] and time.time() - cache["at"] < 600:
+        candidates, errors = cache["candidates"], cache["errors"]
+    else:
+        candidates = []
+        errors = []
+        for q in queries:
+            try:
+                url = ("https://news.google.com/rss/search?q=" + quote_plus(q)
+                       + "&hl=en-US&gl=US&ceid=US:en")
+                candidates.extend(fetch_url(url, q))
+            except Exception as e:  # keep going if one feed fails
+                errors.append(f"{q}: {e}")
+        for url, label in DIRECT_FEEDS:
+            try:
+                candidates.extend(fetch_url(url, label))
+            except Exception as e:
+                errors.append(f"{url}: {e}")
+        _POOL_CACHE["at"] = time.time()
+        _POOL_CACHE["candidates"] = candidates
+        _POOL_CACHE["errors"] = errors
     fresh = [c for c in candidates if topic_hash(c["title"]) not in seen]
     if not fresh:
         raise RuntimeError(f"No fresh topics found. Feed errors: {errors}")
     # Prefer topics with a substantive summary (direct RSS feeds) so template
     # scripts are not just the headline repeated; fall back to any fresh topic.
     rich = [c for c in fresh if len(c.get("summary", "")) > len(c["title"]) * 1.3 + 40]
-    # Prefer direct publisher links (article page fetchable -> full-length scripts)
+    # Entertainment channel: prefer entertainment-labelled topics first, then
+    # direct publisher links (article page fetchable -> full-length scripts)
     # over Google News redirect links (headline-only, thin scripts).
+    _ent_hints = ("entertainment", "funny", "comedy", "bollywood", "celebrity", "sports", "dance", "music", "animal", "motivational", "facts", "hardtoonz", "gaming", "movie", "film", "series", "food")
+    ent_pool = [c for c in fresh if any(h in (c.get("query") or "").lower() for h in _ent_hints)]
     direct = [c for c in fresh if "google" not in urlparse(c["link"]).netloc]
-    pool = direct or rich or fresh
+    pool = ent_pool or direct or rich or fresh
     pool.sort(key=viral_score, reverse=True)
     for c in pool:
         c["viral_score"] = viral_score(c)
@@ -142,6 +158,8 @@ def pick_topic() -> dict:
     (e.g. HardToonz) that the free feeds don't surface.
     """
     ov = OUT / "topic_override.json"
+    if not ov.exists() and (ROOT / "topic_override.json").exists():
+        ov = ROOT / "topic_override.json"  # cloud: override committed at repo root (output/ is transient)
     if ov.exists():
         try:
             data = json.loads(ov.read_text(encoding="utf-8"))
