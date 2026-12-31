@@ -80,7 +80,7 @@ def _elevenlabs_tts(text: str, dest) -> bool:
     return True
 
 
-def tts_save(text: str, voice: str, dest) -> None:
+def tts_save(text: str, voice: str, dest, rate: str = "-10%") -> None:
     """ElevenLabs if configured, else edge-tts with retries at a slightly slower rate."""
     if (os.getenv("ELEVENLABS_API_KEY") or "").strip():
         try:
@@ -91,7 +91,7 @@ def tts_save(text: str, voice: str, dest) -> None:
     last = None
     for attempt in range(3):
         try:
-            asyncio.run(edge_tts.Communicate(text, voice, rate="-10%").save(str(dest)))
+            asyncio.run(edge_tts.Communicate(text, voice, rate=rate).save(str(dest)))
             return
         except Exception as e:
             last = e

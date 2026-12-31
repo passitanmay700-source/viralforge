@@ -33,6 +33,15 @@ ACTORS_CYCLE = ["boy", "woman", "man", "grandma", "postman"]
 ITEMS = ["phone", "gift", "clock", "money", "book", "ball", "flower", "key", "cup", "mic"]
 FURNITURE = ["table", "lamp", "plant", "tv", "sign", "box", "chair", "shelf"]
 CAM_SIZES = ["close", "medium", "full"]
+# Character-wise voices: each cast member speaks with their own TTS voice when
+# they lead a scene (groups of ~2 shots share the lead actor's voice).
+CHARACTER_VOICES = {
+    "boy": ("en-US-AndrewMultilingualNeural", "-5%"),
+    "woman": ("en-US-AvaMultilingualNeural", "-10%"),
+    "grandma": ("en-US-MichelleNeural", "-20%"),
+    "man": ("en-US-EricNeural", "-10%"),
+    "postman": ("en-US-RogerNeural", "-5%"),
+}
 
 
 def _face_for(text: str, idx: int) -> str:
@@ -57,7 +66,7 @@ def _sentences(script: str) -> list[str]:
     return [p for p in parts if p.strip()]
 
 
-def build_story_js(script: str, title: str, aspect: str, duration: float) -> str:
+def _shot_plan(script: str, duration: float) -> list[dict]:
     sents = _sentences(script)
     weights = [max(1, len(s.split())) for s in sents]
     total_w = sum(weights) or 1
@@ -86,6 +95,11 @@ def build_story_js(script: str, title: str, aspect: str, duration: float) -> str
             shot["fx"] = ["sparkle"]
         shots.append(shot)
         t += dur
+    return shots
+
+
+def build_story_js(script: str, title: str, aspect: str, duration: float) -> str:
+    shots = _shot_plan(script, duration)
     # Thumbnail text adds to the title instead of repeating its head (youtube-agent-skill lint idea):
     # use the title's distinctive tail words, split over two lines.
     stop = {"the", "a", "an", "of", "for", "to", "in", "on", "and", "or", "is", "are", "with", "this", "that", "it"}
@@ -207,8 +221,28 @@ def render_cartoon_video(script: str, title: str, fmt: str, voice: str) -> Path:
         return final
 
     (proj / "script.txt").write_text(script, encoding="utf-8")
+    # Character-wise voices: consecutive scene pairs speak with the lead actor's voice.
+    sents = _sentences(script)
+    plan = _shot_plan(script, max(10.0, len(script.split()) / 2.5))
+    actors = [sh["actors"][0]["id"] for sh in plan]
+    seg_files = []
+    for gi in range(0, len(sents), 2):
+        actor = actors[gi] if gi < len(actors) else "boy"
+        vce, rate = CHARACTER_VOICES.get(actor, ("en-US-GuyNeural", "-10%"))
+        seg = proj / f"voice_{gi // 2}.mp3"
+        print(f"[cartoon] segment {gi // 2}: actor={actor} voice={vce}")
+        tts_save(" ".join(sents[gi:gi + 2]), vce, seg, rate=rate)
+        seg_files.append(seg)
     mp3 = proj / "voice.mp3"
-    tts_save(script, voice, mp3)
+    from make_video import find_tool
+    ff_bin = find_tool("ffmpeg")
+    if not ff_bin:
+        raise RuntimeError("ffmpeg not found for cartoon voice concat")
+    listfile = proj / "voice_list.txt"
+    listfile.write_text("".join(f"file '{s.resolve()}'\n" for s in seg_files), encoding="utf-8")
+    subprocess.run([ff_bin, "-y", "-f", "concat", "-safe", "0", "-i", str(listfile),
+                    "-c:a", "libmp3lame", "-b:a", "128k", str(mp3)],
+                   check=True, timeout=600, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     duration = probe_duration(mp3, script)
     (proj / "story.js").write_text(build_story_js(script, title, aspect, duration), encoding="utf-8")
 
