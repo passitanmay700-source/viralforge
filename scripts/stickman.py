@@ -473,21 +473,31 @@ def render_stickman_video(script: str, title: str, fmt: str, voice: str, kind: s
         raise RuntimeError("ffmpeg not found for stickman mux")
     final = workdir / "video.mp4"
     style = "FontSize=26,PrimaryColour=&HFFFFFF,OutlineColour=&H80000000,BorderStyle=1,Outline=2,Alignment=2,MarginV=56"
-    # Background ambience bed (CC0 loops in sfx/) under the voice at low volume, when available.
-    bed_map = {"yard": "birds", "road": "truck", "room.classroom": "clock", "forest": "forest",
-               "street": "motor", "meadow": "wind", "room.kitchen": "fire", "room.bedroom": "crickets"}
-    bed_key = bed_map.get(scenes[0]["bg"], "birds") if scenes else "birds"
+    # Background music bed: synthesized dramatic loop (original), else CC0 ambience loop.
     bed_path = None
-    for base in (ROOT / "sfx", ROOT / "storystudio" / "sfx", ASSETS.parent / "sfx"):
-        cand = base / f"bed-{bed_key}.ogg"
-        if cand.exists():
-            bed_path = cand
-            break
+    bed_vol = 0.12
+    try:
+        from music_gen import make_music
+        _music = workdir / "music.wav"
+        make_music(duration, _music, title)
+        bed_path = _music
+        bed_vol = 0.18
+    except Exception:
+        bed_path = None
+    if bed_path is None:
+        bed_map = {"yard": "birds", "road": "truck", "room.classroom": "clock", "forest": "forest",
+                   "street": "motor", "meadow": "wind", "room.kitchen": "fire", "room.bedroom": "crickets"}
+        bed_key = bed_map.get(scenes[0]["bg"], "birds") if scenes else "birds"
+        for base in (ROOT / "sfx", ROOT / "storystudio" / "sfx", ASSETS.parent / "sfx"):
+            cand = base / f"bed-{bed_key}.ogg"
+            if cand.exists():
+                bed_path = cand
+                break
     done = False
     if bed_path is not None:
         vpart = f"[0:v]subtitles=captions.srt:force_style='{style}'[v];" if not town else "[0:v]null[v];"
         fc = (vpart +
-              f"[2:a]volume=0.12,atrim=0:{duration:.2f},asetpts=PTS-STARTPTS[bed];"
+              f"[2:a]volume={bed_vol},atrim=0:{duration:.2f},asetpts=PTS-STARTPTS[bed];"
               f"[1:a][bed]amix=inputs=2:normalize=0[a]")
         r = subprocess.run([ff, "-y", "-i", str(silent), "-i", str(audio),
                             "-stream_loop", "-1", "-i", str(bed_path),

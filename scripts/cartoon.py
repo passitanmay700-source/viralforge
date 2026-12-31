@@ -231,7 +231,7 @@ def render_cartoon_video(script: str, title: str, fmt: str, voice: str) -> Path:
         vce, rate = CHARACTER_VOICES.get(actor, ("en-US-GuyNeural", "-10%"))
         seg = proj / f"voice_{gi // 2}.mp3"
         print(f"[cartoon] segment {gi // 2}: actor={actor} voice={vce}")
-        tts_save(" ".join(sents[gi:gi + 2]), vce, seg, rate=rate)
+        tts_save(" ".join(sents[gi:gi + 2]), vce, seg, rate=rate, fmt=fmt)
         seg_files.append(seg)
     mp3 = proj / "voice.mp3"
     from make_video import find_tool
@@ -260,6 +260,14 @@ def render_cartoon_video(script: str, title: str, fmt: str, voice: str) -> Path:
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if r.returncode != 0:
         raise RuntimeError("cartoon storyboard check failed:\n" + (r.stdout or "")[-2000:])
+    # Dramatic background music bed (synthesized, original) — engine ducks it under the voice.
+    music_path = None
+    try:
+        from music_gen import make_music
+        music_path = proj / "music.wav"
+        make_music(duration, music_path, title)
+    except Exception:
+        music_path = None
     # Full render (shot-by-shot; finished shots are cached inside the project,
     # so a retry resumes instead of restarting). Workers scale with the work:
     # one per shot up to 6 first (runner has 4 cores — more would thrash/crash),
@@ -272,7 +280,8 @@ def render_cartoon_video(script: str, title: str, fmt: str, voice: str) -> Path:
     for workers in worker_tries:
         with open(log_path, "ab") as logf:
             r = subprocess.run([py, str(STUDIO / "scripts" / "render.py"), str(proj),
-                                "--minutes", "55", "--workers", str(workers)],
+                                "--minutes", "55", "--workers", str(workers),
+                                *(["--music", str(music_path)] if music_path else [])],
                                cwd=str(STUDIO), env=env, timeout=3600,
                                stdout=logf, stderr=subprocess.STDOUT)
         if final.exists():
