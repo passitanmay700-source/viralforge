@@ -248,6 +248,65 @@ def _punct(s: str) -> str:
     return s if s.endswith((".", "!", "?")) else s + "."
 
 
+_HOOK_FILLER = {"basically", "actually", "literally", "just", "really", "very", "so", "kind", "sort", "like",
+                "guys", "hey", "welcome", "subscribe", "channel"}
+_HOOK_VAGUE = {"amazing", "incredible", "insane", "crazy", "huge", "massive", "secret",
+               "powerful", "ultimate", "revolutionary", "unbelievable", "epic"}
+_HOOK_CONCRETE = re.compile(r"\b(\d[\d,.]*\s?(%|k|m|x)?|\$\d|\d+\s?(second|minute|hour|day|week|month|year)s?)\b", re.I)
+_HOOK_YOU = re.compile(r"\b(you|your|you're|youre|yourself)\b", re.I)
+_HOOK_STAKE = re.compile(r"\b(lose|lost|wasting|waste|quit|fail|broke|cost|risk|before|stop|never|die|dying|dead)\b", re.I)
+_HOOK_CURIO = re.compile(r"\b(why|how|what|which|until|before|but|nobody|almost|except|reason|actually)\b", re.I)
+
+
+def _hook_panel(text: str) -> dict:
+    """Five-property hook panel adapted from youtube-agent-skill (MIT): specificity,
+    address, stakes, curiosity, brevity. Weakest property drags the score down."""
+    ws = re.findall(r"[a-z0-9'%$.]+", text.lower())
+    if not ws:
+        return {"specificity": 0, "address": 0, "stakes": 0, "curiosity": 0, "brevity": 0}
+    nums = len(_HOOK_CONCRETE.findall(text))
+    vague = sum(1 for x in ws if x in _HOOK_VAGUE)
+    filler = sum(1 for x in ws if x in _HOOK_FILLER)
+    proper = sum(1 for x in text.split()[1:] if x[:1].isupper())
+    specificity = max(0, min(100, 34 + nums * 22 - vague * 16 - filler * 5 + min(18, 6 * proper)))
+    you_n = len(_HOOK_YOU.findall(text))
+    address = max(0, min(100, 26 + you_n * 20 + (30 if _HOOK_YOU.search(" ".join(text.split()[:6])) else 0)))
+    stakes = max(0, min(100, 22 + len(_HOOK_STAKE.findall(text)) * 26 + (14 if _HOOK_CONCRETE.search(text) else 0)))
+    curiosity = max(0, min(100, 20 + len(_HOOK_CURIO.findall(text)) * 18 + (15 if "?" in text else 0)))
+    n = len(ws)
+    brevity = 100 if n <= 14 else 80 if n <= 20 else 55 if n <= 28 else 35
+    return {"specificity": specificity, "address": address, "stakes": stakes,
+            "curiosity": curiosity, "brevity": brevity}
+
+
+def _hook_score(text: str) -> float:
+    p = _hook_panel(text)
+    vals = list(p.values())
+    return 0.6 * (sum(vals) / len(vals)) + 0.4 * min(vals)  # weakest-link weighting, as in the source tool
+
+
+def _best_hook_line(title: str) -> str:
+    base = _punct(title)
+    if title.endswith("?"):
+        last = title.rstrip("?") + " — now everyone is asking what happens next."
+    elif base.endswith("."):
+        last = base[:-1] + " — and what happened next surprised everyone."
+    else:
+        last = base + " And what happened next surprised everyone."
+    candidates = [
+        base,
+        f"You won't believe this one. {base}",
+        f"Everyone is talking about this. {base}",
+        f"Wait till you hear this one. {base}",
+        f"Here's why everyone is talking about this. {base}",
+        last,
+    ]
+    best = max(_hook_score(c) for c in candidates)
+    winners = [c for c in candidates if _hook_score(c) == best]
+    idx = int(hashlib.sha256(title.encode()).hexdigest(), 16) % len(winners)
+    return winners[idx]
+
+
 def template_script(topic: dict, fmt: str = "shorts", topics: list[dict] | None = None) -> str:
     if fmt == "long":
         items = topics or [topic]
@@ -258,15 +317,9 @@ def template_script(topic: dict, fmt: str = "shorts", topics: list[dict] | None 
             lines.extend(_punct(s) for s in topic_fact_sentences(t, limit=per_topic))
         lines.append("That is today's roundup. Follow for tomorrow's top viral stories.")
         return " ".join(lines)
-    # Shorts: strong first-3-seconds hook (retention = reach), then facts
-    hooks = [
-        "This is blowing up right now.",
-        "Everyone is talking about this.",
-        "Wait till you hear this one.",
-        "Here's the story everyone is sharing today.",
-    ]
-    hook = hooks[int(hashlib.sha256(topic["title"].encode()).hexdigest(), 16) % len(hooks)]
-    lines = [f"{hook} {_punct(_clean_title(topic))}"]
+    # Shorts: scored hook (ideas adapted from Jakeschincariol/youtube-agent-skill, MIT):
+    # confirm the title fast, one open question, specific beats big. Best scorer wins.
+    lines = [_best_hook_line(_clean_title(topic))]
     lines.extend(_punct(s) for s in topic_fact_sentences(topic, limit=6))
     lines.append("We'll keep following this story as it develops.")
     return " ".join(lines)
@@ -280,8 +333,9 @@ def make_title(topic: dict, fmt: str = "shorts", topics: list[dict] | None = Non
     title = _clean_title(topic)
     if fmt == "long":
         if topics and len(topics) > 1:
-            title = f"Today's Viral Roundup: {title} + {len(topics) - 1} more top stories"
-        return title[:97].rsplit(" ", 1)[0] + "..." if len(title) > 97 else title
+            cand = f"Today's Viral Roundup: {title} + {len(topics) - 1} more"
+            title = cand if len(cand) <= 70 else title  # front-load: YouTube truncates ~70 chars on mobile
+        return title[:67].rsplit(" ", 1)[0] + "..." if len(title) > 70 else title
     if len(title) > 82:
         title = title[:79].rsplit(" ", 1)[0] + "..."
     return f"{title} #shorts"
@@ -290,8 +344,52 @@ def make_title(topic: dict, fmt: str = "shorts", topics: list[dict] | None = Non
 def make_tags(topic: dict, fmt: str = "shorts") -> list[str]:
     words = [w for w in re.findall(r"[A-Za-z]{4,}", topic["title"].lower())]
     extra = ["shorts"] if fmt == "shorts" else []
-    tags = list(dict.fromkeys(words + extra + ["news", "daily", "viral"]))[:12]
+    kw = [w for w in dict.fromkeys(words) if w not in ("with", "from", "this", "that", "after", "over")][:3]
+    phrases = [" ".join(kw) + " viral", " ".join(kw) + " today"] if len(kw) >= 2 else []
+    tags = list(dict.fromkeys(words + extra + phrases + ["news", "daily", "viral"]))[:15]
     return tags
+
+
+_TITLE_VAGUE = {"amazing", "incredible", "insane", "crazy", "huge", "massive", "ultimate",
+                "best", "powerful", "secret", "revolutionary", "epic", "perfect", "everything"}
+_TITLE_STOP = {"the", "a", "an", "of", "for", "to", "in", "on", "and", "or", "is", "are",
+               "with", "your", "you", "my", "i", "this", "that", "it", "how", "what", "why"}
+
+
+def lint_title_thumb(title: str, thumb_text: str = "") -> list[str]:
+    """Title+thumbnail pairing lint, adapted from youtube-agent-skill (MIT).
+    Returns warning strings (empty = clean). Mobile truncation ~40 chars is
+    reported separately by length class; duplication is the key check."""
+    t = title.strip()
+    issues: list[str] = []
+    if len(t) > 100:
+        issues.append(f"title {len(t)} chars exceeds YouTube hard limit 100")
+    elif len(t) > 60:
+        issues.append(f"title {len(t)} chars - desktop search cuts near 60")
+    caps = [w for w in t.split() if len(w) > 2 and w.isupper()]
+    if len(caps) > 2:
+        issues.append(f"{len(caps)} ALL-CAPS words in title (ceiling 2)")
+    vague = [w for w in re.findall(r"[a-z']+", t.lower()) if w in _TITLE_VAGUE]
+    if vague:
+        issues.append(f"vague words in title: {', '.join(sorted(set(vague)))}")
+    if not re.search(r"\d", t) and not re.search(r"\b[A-Z][a-z]+\b", t[6:]):
+        issues.append("no number, date or name in title")
+    front = [w for w in re.findall(r"[a-z']+", t.lower())[:3] if w not in _TITLE_STOP]
+    if not front:
+        issues.append("first three words are filler - subject not front-loaded")
+    if thumb_text:
+        tw = set(re.findall(r"[a-z']+", thumb_text.lower())) - _TITLE_STOP
+        hw = set(re.findall(r"[a-z']+", t.lower())) - _TITLE_STOP
+        if tw and len(tw & hw) / len(tw) > 0.6:
+            issues.append("thumbnail text repeats title words - wasted click surface")
+    return issues
+
+
+def _thumb_phrase(title: str) -> str:
+    """2-4 distinctive tail words for thumbnails — adds to the title instead of repeating its head."""
+    words = [w for w in re.findall(r"[A-Za-z0-9']+", title) if len(w) >= 4 and w.lower() not in _TITLE_STOP]
+    tail = words[-4:] if len(words) >= 2 else words
+    return " ".join(tail) if tail else title[:40]
 
 
 _CATEGORY_HASHTAGS = [
@@ -332,8 +430,38 @@ def make_hashtags(topic: dict, fmt: str = "shorts", topics: list[dict] | None = 
     return tags[:15]
 
 
+def _fmt_ts(sec: float) -> str:
+    sec = max(0, int(sec))
+    h, m, s = sec // 3600, (sec % 3600) // 60, sec % 60
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def build_chapters(topics: list[dict], total_dur: float) -> str:
+    """YouTube chapters for a long roundup, timed by each topic's share of the script."""
+    weights = [15]  # intro
+    for t in topics:
+        w = len(t["title"].split()) + sum(len(s.split()) for s in topic_fact_sentences(t, limit=6))
+        weights.append(max(w, 8))
+    total_w = sum(weights) or 1
+    # YouTube chapter rules (adapted from youtube-agent-skill): start at 0:00,
+    # at least 3 entries, each chapter at least 10 seconds — otherwise emit none.
+    entries: list[tuple[float, str]] = []
+    acc = 0.0
+    for i, w in enumerate(weights):
+        label = "Intro" if i == 0 else _clean_title(topics[i - 1])[:60]
+        entries.append((acc, label))
+        acc += total_dur * w / total_w
+    kept = [entries[0]]
+    for tsec, label in entries[1:]:
+        if tsec - kept[-1][0] >= 10:
+            kept.append((tsec, label))
+    if len(kept) < 3:
+        return ""
+    return "\n".join(["Chapters:"] + [f"{_fmt_ts(tsec)} {label}" for tsec, label in kept])
+
+
 def make_description(topic: dict, script: str, fmt: str = "shorts", topics: list[dict] | None = None,
-                     image_sources: list[str] | None = None) -> str:
+                     image_sources: list[str] | None = None, chapters: str = "") -> str:
     if fmt == "long" and topics:
         sources = "\n".join(
             f"{i+1}. {t['title']}\n   Source: {t.get('link','')}" for i, t in enumerate(topics)
@@ -353,7 +481,8 @@ def make_description(topic: dict, script: str, fmt: str = "shorts", topics: list
             f"- {u}" for u in list(dict.fromkeys(image_sources))[:6]
         ) + "\n"
     hashtags = " ".join(make_hashtags(topic, fmt, topics))
-    return f"{head}{sources}\n{tail}{credits}\n{hashtags}"
+    chap_block = (chapters + "\n\n") if chapters else ""
+    return f"{head}{sources}\n{tail}{credits}{chap_block}{hashtags}"
 
 
 _STOPWORDS = {
@@ -613,11 +742,14 @@ def make_video(topic: dict, fmt: str = "shorts", topics: list[dict] | None = Non
             # Clickable thumbnail for long videos: big title over the first scene photo
             thumb = workdir / "thumbnail.jpg"  # JPEG keeps thumbnails well under YouTube's 2MB limit
             first_img = workdir / "img_00.jpg"
-            render_slide(_clean_title(topic)[:90], 0, 1, topic, thumb, size=(1280, 720),
+            render_slide(_thumb_phrase(_clean_title(topic)), 0, 1, topic, thumb, size=(1280, 720),
                          bg_image=first_img if first_img.exists() else None)
             thumbnail_path = str(thumb)
         sources_file = workdir / "image_sources.json"
         image_sources = json.loads(sources_file.read_text(encoding="utf-8")) if sources_file.exists() else []
+    chapters = ""
+    if fmt == "long" and topics and len(topics) > 1:
+        chapters = build_chapters(topics, probe_duration(video, script))
     hashtags = make_hashtags(topic, fmt, topics)
     tags = list(dict.fromkeys(make_tags(topic, fmt) + [h.lstrip("#") for h in hashtags]))[:15]
     meta = {
@@ -625,8 +757,10 @@ def make_video(topic: dict, fmt: str = "shorts", topics: list[dict] | None = Non
         "style": style,
         "voice": voice,
         "title": make_title(topic, fmt, topics),
-        "description": make_description(topic, script, fmt, topics, image_sources=image_sources),
+        "description": make_description(topic, script, fmt, topics, image_sources=image_sources, chapters=chapters),
         "hashtags": hashtags,
+        "chapters": chapters,
+        "lint_warnings": lint_title_thumb(make_title(topic, fmt, topics), _thumb_phrase(_clean_title(topic))),
         "image_sources": image_sources,
         "tags": tags,
         "category_id": "25" if fmt == "long" else "27",  # News & Politics / Education

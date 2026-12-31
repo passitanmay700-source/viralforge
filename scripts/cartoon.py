@@ -10,6 +10,7 @@ ubuntu-latest runners; locally needs `playwright install chromium`).
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -85,8 +86,17 @@ def build_story_js(script: str, title: str, aspect: str, duration: float) -> str
             shot["fx"] = ["sparkle"]
         shots.append(shot)
         t += dur
-    words = title.split()
-    thumb_text = [" ".join(words[:2]).upper() or "VIRALFORGE", " ".join(words[2:4]).upper() or "DAILY"]
+    # Thumbnail text adds to the title instead of repeating its head (youtube-agent-skill lint idea):
+    # use the title's distinctive tail words, split over two lines.
+    stop = {"the", "a", "an", "of", "for", "to", "in", "on", "and", "or", "is", "are", "with", "this", "that", "it"}
+    tail = [w for w in re.findall(r"[A-Za-z0-9']+", title) if len(w) >= 4 and w.lower() not in stop][-4:]
+    if len(tail) >= 2:
+        half = (len(tail) + 1) // 2
+        thumb_text = [" ".join(tail[:half]).upper(), " ".join(tail[half:]).upper() or tail[-1].upper()]
+    elif tail:
+        thumb_text = [tail[0].upper(), "TODAY"]
+    else:
+        thumb_text = ["VIRALFORGE", "DAILY"]
     story = {
         "title": title[:70],
         "aspect": aspect,
