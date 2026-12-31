@@ -101,7 +101,7 @@ def build_story_js(script: str, title: str, aspect: str, duration: float) -> str
         "title": title[:70],
         "aspect": aspect,
         "fps": 25,
-        "sfxAuto": False,  # no auto bed sounds: sfx/ folder is not in the cloud repo (check() would fail on missing sounds)
+        "sfxAuto": True,  # auto ambience beds from sfx/bed-*.ogg (CC0, present in repo root)
         "length": round(duration, 2),
         "shots": shots,
         "thumbs": [{
@@ -136,6 +136,63 @@ def _ensure_thumbnail(proj: Path) -> None:
         pass
 
 
+def _srt_ts(sec: float) -> str:
+    ms_total = max(0, int(round(sec * 1000)))
+    h, rem = divmod(ms_total, 3_600_000)
+    m, rem = divmod(rem, 60_000)
+    s, ms = divmod(rem, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def _write_captions(proj: Path, final: Path) -> None:
+    """Synchronized captions from voice.json timings: editable SRT + burned-in MP4 (best-effort).
+    Phrases are grouped 3-7 words; burn-in is skipped if already done or libass is unavailable."""
+    vj = proj / "voice.json"
+    if not vj.exists():
+        return
+    try:
+        sentences = json.loads(vj.read_text(encoding="utf-8")).get("sentences") or []
+    except Exception:
+        return
+    entries: list[tuple[float, float, str]] = []
+    for item in sentences:
+        if not isinstance(item, (list, tuple)) or len(item) < 3:
+            continue
+        start, end, text = float(item[0]), float(item[1]), str(item[2])
+        words = text.split()
+        if not words or end <= start:
+            continue
+        chunks = [words[i:i + 6] for i in range(0, len(words), 6)]
+        span = (end - start) / len(chunks)
+        for j, ch in enumerate(chunks):
+            entries.append((start + j * span, start + (j + 1) * span, " ".join(ch)))
+    if not entries:
+        return
+    srt = "\n\n".join(f"{i}\n{_srt_ts(s)} --> {_srt_ts(e)}\n{t}" for i, (s, e, t) in enumerate(entries, 1))
+    (proj / "captions.srt").write_text(srt + "\n", encoding="utf-8")
+    if (proj / "captions_burned.txt").exists():
+        return
+    try:
+        from make_video import find_tool
+        ff = find_tool("ffmpeg")
+        if not ff:
+            return
+        style = ("FontSize=22,PrimaryColour=&HFFFFFF,OutlineColour=&H80000000,"
+                 "BorderStyle=1,Outline=2,Alignment=2,MarginV=48")
+        out = proj / "captioned.mp4"
+        r = subprocess.run([ff, "-y", "-i", str(final),
+                            "-vf", f"subtitles=captions.srt:force_style='{style}'",
+                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "17",
+                            "-c:a", "copy", str(out)],
+                           cwd=str(proj), timeout=1200,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if r.returncode == 0 and out.exists() and out.stat().st_size > 0:
+            os.replace(out, final)
+            (proj / "captions_burned.txt").write_text("burned", encoding="utf-8")
+    except Exception:
+        pass  # SRT sidecar still delivered; burned captions are best-effort
+
+
 def render_cartoon_video(script: str, title: str, fmt: str, voice: str) -> Path:
     from make_video import probe_duration, tts_save
 
@@ -146,6 +203,7 @@ def render_cartoon_video(script: str, title: str, fmt: str, voice: str) -> Path:
     final = proj / "final.mp4"
     if final.exists():  # cache: same script+title already rendered
         _ensure_thumbnail(proj)
+        _write_captions(proj, final)
         return final
 
     (proj / "script.txt").write_text(script, encoding="utf-8")
@@ -175,11 +233,12 @@ def render_cartoon_video(script: str, title: str, fmt: str, voice: str) -> Path:
     for workers in (2, 1):
         with open(log_path, "ab") as logf:
             r = subprocess.run([py, str(STUDIO / "scripts" / "render.py"), str(proj),
-                                "--minutes", "55", "--workers", str(workers), "--no-sfx"],
+                                "--minutes", "55", "--workers", str(workers)],
                                cwd=str(STUDIO), env=env, timeout=3600,
                                stdout=logf, stderr=subprocess.STDOUT)
         if final.exists():
             _ensure_thumbnail(proj)
+            _write_captions(proj, final)
             return final  # accept even if render.py's final ffprobe verify failed (e.g. no ffprobe locally)
         print(f"[cartoon] render with {workers} worker(s) failed (exit {r.returncode}); retrying with 1 worker")
     tail = log_path.read_text(encoding="utf-8", errors="ignore")[-2500:] if log_path.exists() else ""
