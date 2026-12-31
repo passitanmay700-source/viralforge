@@ -27,7 +27,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from make_video import make_video, topic_fact_sentences  # noqa: E402
-from trend_scan import pick_story_topic, pick_topic, pick_town_topic, pick_underdog_topic  # noqa: E402
+from trend_scan import (  # noqa: E402
+    pick_cinematic_topic, pick_story_topic, pick_topic, pick_town_topic, pick_underdog_topic,
+)
 from upload_youtube import upload  # noqa: E402
 
 
@@ -35,8 +37,9 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--format", choices=["shorts", "long", "both"], default="both",
                     help="which video format(s) to make (default: both)")
-    ap.add_argument("--style", choices=["cartoon", "slides", "stickman", "roblox", "mix"], default="mix",
-                    help="cartoon/stickman/roblox/slides for all; mix = rotate styles per video (default)")
+    ap.add_argument("--style", choices=["cinematic", "cartoon", "slides", "stickman", "roblox", "mix"],
+                    default="cinematic",
+                    help="cinematic (default) = full-3D Blender Roblox horror; mix rotates styles")
     ap.add_argument("--shorts-count", type=int, default=4, help="Shorts to make (default 4)")
     ap.add_argument("--longs-count", type=int, default=2, help="Long videos to make (default 2)")
     ap.add_argument("--seed-offset", type=int, default=0,
@@ -63,14 +66,26 @@ def main() -> int:
     # Mix cycle (position = video index + matrix seed offset). Two "stickman"
     # slots carry the emotional underdog stories and are rendered with the
     # cinematic Roblox look inside make_video (see render_style below).
-    mix_cycle = ["cartoon", "stickman", "roblox", "stickman"]
+    mix_cycle = ["cinematic", "cartoon", "cinematic", "roblox", "cinematic", "stickman"]
+    used_story_ids: set[str] = set()
     for idx, fmt in enumerate(plan, 1):
         label = f"{fmt} {idx}"
         eff_style = mix_cycle[((idx - 1) + args.seed_offset) % len(mix_cycle)] if args.style == "mix" else args.style
         render_style = eff_style
         print(f"[{label}] style={eff_style}")
         try:
-            if fmt == "long":
+            if eff_style == "cinematic":
+                # Distinct original horror story per video (never repeat within this run)
+                topic = pick_cinematic_topic(
+                    seed_offset=args.seed_offset + len(used_story_ids),
+                    exclude_ids=used_story_ids,
+                )
+                if topic.get("cinematic_id"):
+                    used_story_ids.add(topic["cinematic_id"])
+                topics = [topic]
+                print(f"TOPIC[{label}]: cinematic horror - {topic['title']}")
+                meta = make_video(topic, fmt=fmt, topics=topics, style="cinematic")
+            elif fmt == "long":
                 # ONE main storyline per Long (hero/topic -> escalation -> twist), not a roundup
                 if eff_style == "roblox":
                     topic = pick_town_topic(seed_offset=args.seed_offset)

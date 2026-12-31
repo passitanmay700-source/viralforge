@@ -482,6 +482,15 @@ def pick_town_topic(seed_offset: int = 0) -> dict:
     }
 
 
+# Re-export the cinematic Roblox horror story picker so callers can import it from trend_scan too
+try:
+    from cinematic_stories import pick_cinematic_topic  # noqa: F401
+except Exception:
+    def pick_cinematic_topic(seed_offset: int = 0, exclude_ids=None) -> dict:
+        from cinematic_stories import pick_cinematic_topic as _p
+        return _p(seed_offset, exclude_ids)
+
+
 def pick_topic(seed_offset: int = 0) -> dict:
     """One viral topic for a Short (daily rotation among the top 10 scorers).
 

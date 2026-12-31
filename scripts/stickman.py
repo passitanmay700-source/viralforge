@@ -9,16 +9,27 @@ stick figures and painted backgrounds are original/generated here.
 """
 import hashlib
 import math
+import os
+import random
 import re
 import subprocess
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "storystudio" / "assets"
 if not ASSETS.exists():
     ASSETS = ROOT / "assets"  # cloud root layout
+
+# --- optional Blender sprite pipeline (real 3D-rendered characters) ---
+try:
+    from blender_assets import sprite_frame as _blender_sprite_frame, preload_for_scenes as _blender_preload
+except Exception:
+    _blender_sprite_frame = None
+    _blender_preload = None
+
+_BLENDER_SPRITE_CACHE: dict[str, Image.Image | None] = {}
 
 
 def _seg(p, ang_deg, length, face=1):
@@ -1374,6 +1385,223 @@ def _load_bg(name: str, W: int, H: int) -> Image.Image:
     return im
 
 
+# --------------------------- cinematic VFX (viewership/realism boost) ---------------------------
+
+_VFX_CACHE: dict = {}
+
+
+def _vfx_vignette(frame: Image.Image, strength: float = 0.55) -> None:
+    W, H = frame.size
+    key = ("vig", W, H, round(float(strength), 4))
+    alpha = _VFX_CACHE.get(key)
+    if alpha is None:
+        vig = Image.new("L", (W, H), 0)
+        d = ImageDraw.Draw(vig)
+        pad = int(min(W, H) * 0.08)
+        d.ellipse([-pad, -pad, W + pad, H + pad], fill=255)
+        vig = vig.filter(ImageFilter.GaussianBlur(radius=int(min(W, H) * 0.12)))
+        alpha = vig.point(lambda v: int((255 - v) * strength))
+        if len(_VFX_CACHE) < 16:
+            _VFX_CACHE[key] = alpha
+    dark = Image.new("RGBA", (W, H), (0, 0, 0, 255))
+    frame.paste(dark, (0, 0), alpha)
+
+
+def _vfx_color_grade(frame: Image.Image, mood: str = "cinematic") -> Image.Image:
+    # cinematic contrast + slight warm/cool pop
+    frame = ImageEnhance.Contrast(frame).enhance(1.12)
+    frame = ImageEnhance.Color(frame).enhance(1.18)
+    frame = ImageEnhance.Brightness(frame).enhance(1.02)
+    if mood == "sad":
+        frame = ImageEnhance.Color(frame).enhance(0.82)
+        frame = ImageEnhance.Brightness(frame).enhance(0.96)
+    elif mood == "shock":
+        frame = ImageEnhance.Contrast(frame).enhance(1.08)
+    # subtle split-tone via overlay (gradient mask cached per resolution)
+    W, H = frame.size
+    key = ("grad", W, H)
+    grad = _VFX_CACHE.get(key)
+    if grad is None:
+        import numpy as _np
+        col = (_np.linspace(0, 255, H, dtype=_np.uint8)[:, None]).repeat(W, axis=1)
+        grad = Image.fromarray(col, mode="L")
+        if len(_VFX_CACHE) < 16:
+            _VFX_CACHE[key] = grad
+    top = Image.new("RGBA", (W, H), (255, 170, 90, 18))
+    bot = Image.new("RGBA", (W, H), (60, 90, 180, 22))
+    frame = Image.alpha_composite(frame.convert("RGBA"), Image.composite(bot, top, grad))
+    return frame
+
+
+def _vfx_bloom(frame: Image.Image, threshold: int = 210, radius: int = 18, strength: float = 0.35) -> Image.Image:
+    src = frame.convert("RGBA")
+    # extract highlights
+    lum = src.convert("L").point(lambda v: 255 if v > threshold else 0)
+    glow = Image.composite(src, Image.new("RGBA", src.size, (0, 0, 0, 255)), lum)
+    glow = glow.filter(ImageFilter.GaussianBlur(radius=radius))
+    # soften glow alpha
+    r, g, b, a = glow.split()
+    a = a.point(lambda v: int(v * strength))
+    glow = Image.merge("RGBA", (r, g, b, a))
+    return Image.alpha_composite(src, glow)
+
+
+def _vfx_chromatic(frame: Image.Image, px: int = 2) -> Image.Image:
+    if px <= 0:
+        return frame
+    src = frame.convert("RGBA")
+    r, g, b, a = src.split()
+    r = ImageChops.offset(r, px, 0)
+    b = ImageChops.offset(b, -px, 0)
+    return Image.merge("RGBA", (r, g, b, a))
+
+
+def _vfx_particles(frame: Image.Image, kind: str, t: float, seed: int = 0, intensity: float = 1.0) -> None:
+    """Lightweight cinematic particles (dust/sparks/embers/confetti/rain streaks)."""
+    W, H = frame.size
+    rnd = random.Random(seed + int(t * 30))
+    ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(ov)
+    if kind in ("sparks", "impact", "shock"):
+        n = int(28 * intensity)
+        for _ in range(n):
+            x = rnd.uniform(W * 0.2, W * 0.8)
+            y = rnd.uniform(H * 0.25, H * 0.75)
+            ang = rnd.uniform(0, math.pi * 2)
+            ln = rnd.uniform(10, 60) * intensity
+            col = (255, rnd.randint(180, 240), rnd.randint(60, 140), rnd.randint(120, 220))
+            d.line([(x, y), (x + math.cos(ang) * ln, y + math.sin(ang) * ln)], fill=col, width=3)
+    if kind in ("embers", "fire", "angry"):
+        for _ in range(int(24 * intensity)):
+            x = rnd.uniform(W * 0.15, W * 0.85)
+            y = (rnd.uniform(0, H) - t * 120 * rnd.uniform(0.3, 1.2)) % H
+            r = rnd.uniform(2, 6)
+            col = (255, rnd.randint(90, 170), 40, rnd.randint(90, 180))
+            d.ellipse([x - r, y - r, x + r, y + r], fill=col)
+    if kind in ("dust", "run", "walk"):
+        for _ in range(int(14 * intensity)):
+            x = rnd.uniform(W * 0.2, W * 0.8)
+            y = rnd.uniform(H * 0.72, H * 0.9)
+            r = rnd.uniform(8, 28)
+            col = (220, 215, 200, rnd.randint(20, 60))
+            d.ellipse([x - r, y - r * 0.5, x + r, y + r * 0.5], fill=col)
+    if kind in ("confetti", "happy", "dance"):
+        cols = [(255, 90, 90), (90, 210, 255), (255, 220, 90), (120, 255, 140), (220, 140, 255)]
+        for _ in range(int(30 * intensity)):
+            x = rnd.uniform(0, W)
+            y = (rnd.uniform(0, H) + t * 140 * rnd.uniform(0.3, 1.2)) % H
+            c0 = cols[rnd.randrange(len(cols))]
+            d.rectangle([x, y, x + rnd.randint(6, 14), y + rnd.randint(10, 20)], fill=c0 + (180,))
+    frame.alpha_composite(ov)
+
+
+def _vfx_speed_lines(frame: Image.Image, cx: float, cy: float, intensity: float = 1.0) -> None:
+    W, H = frame.size
+    ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(ov)
+    n = int(36 * intensity)
+    for i in range(n):
+        ang = (i / n) * math.pi * 2
+        r1 = min(W, H) * random.uniform(0.28, 0.38)
+        r2 = min(W, H) * random.uniform(0.48, 0.72)
+        x1, y1 = cx + math.cos(ang) * r1, cy + math.sin(ang) * r1
+        x2, y2 = cx + math.cos(ang) * r2, cy + math.sin(ang) * r2
+        d.line([(x1, y1), (x2, y2)], fill=(255, 255, 255, random.randint(35, 90)), width=3)
+    frame.alpha_composite(ov)
+
+
+def _vfx_camera_shake(t: float, intensity: float = 6.0) -> tuple[int, int]:
+    # deterministic pseudo-shake
+    return (int(math.sin(t * 24.0) * intensity), int(math.cos(t * 29.0) * intensity * 0.6))
+
+
+def apply_cinematic_vfx(frame: Image.Image, scene: dict, t: float, idx: int) -> Image.Image:
+    """Apply post FX to make frames feel like a real Roblox/viral short."""
+    fx_name = (scene.get("fx") or "").lower()
+    face = (scene.get("face") or "smile").lower()
+    action = (scene.get("action") or "idle").lower()
+    W, H = frame.size
+    src = frame.convert("RGBA")
+
+    # camera shake for high-energy moments
+    shake = 0.0
+    if fx_name in ("impact", "shock", "sparks", "exclaim") or action in ("run", "jump"):
+        shake = 7.0 if fx_name in ("impact", "shock") else 4.0
+    if shake:
+        dx, dy = _vfx_camera_shake(t + idx * 0.7, shake)
+        canvas = Image.new("RGBA", (W, H), (0, 0, 0, 255))
+        canvas.paste(src, (dx, dy))
+        src = canvas
+
+    # particle layers
+    if fx_name in ("sparks", "shock", "impact", "exclaim"):
+        _vfx_particles(src, "sparks", t, seed=idx, intensity=1.0)
+    if fx_name in ("embers", "fire") or "angry" in face:
+        _vfx_particles(src, "embers", t, seed=idx + 3, intensity=0.8)
+    if action in ("run", "walk"):
+        _vfx_particles(src, "dust", t, seed=idx + 5, intensity=0.6)
+    if fx_name in ("confetti",) or (action == "dance"):
+        _vfx_particles(src, "confetti", t, seed=idx + 9, intensity=0.7)
+
+    # speed lines for action
+    if action in ("run", "jump") or fx_name in ("impact", "shock"):
+        _vfx_speed_lines(src, W * 0.5, H * 0.45, intensity=0.7 if action == "run" else 1.0)
+
+    # bloom + chromatic + grade + vignette
+    mood = "sad" if face == "sad" else "shock" if face in ("shock", "angry") else "cinematic"
+    graded = _vfx_color_grade(src, mood=mood)
+    bloomed = _vfx_bloom(graded, threshold=205, radius=max(10, W // 90), strength=0.28)
+    final = _vfx_chromatic(bloomed, px=2 if W >= 900 else 1)
+    _vfx_vignette(final, strength=0.50)
+    return final.convert("RGB")
+
+
+def _load_blender_sprite(character: str, action: str, t: float) -> Image.Image | None:
+    """Load a Blender-rendered sprite frame if available (cached)."""
+    if _blender_sprite_frame is None:
+        return None
+    try:
+        p = _blender_sprite_frame(character, action, t)
+        if not p:
+            return None
+        key = str(p)
+        if key not in _BLENDER_SPRITE_CACHE:
+            _BLENDER_SPRITE_CACHE[key] = Image.open(p).convert("RGBA")
+        return _BLENDER_SPRITE_CACHE[key].copy()
+    except Exception:
+        return None
+
+
+def _draw_blender_actor(frame: Image.Image, cx: float, ground_y: float, h: float, pose: dict,
+                        face: str, outfit: str, hair: str, action: str, t: float) -> bool:
+    """Try to draw a Blender-rendered character sprite. Returns True on success."""
+    char = "greenhat" if outfit == "greenhat" else outfit
+    spr = _load_blender_sprite(char, action, t)
+    if spr is None:
+        spr = _load_blender_sprite(char, "idle", t)
+    if spr is None:
+        return None
+    # Crop transparent margins so character feet land on ground_y and height matches h
+    try:
+        ab = spr.getchannel("A").getbbox()
+        if ab and (ab[2] - ab[0]) > 8 and (ab[3] - ab[1]) > 8:
+            spr = spr.crop(ab)
+    except Exception:
+        pass
+    # scale sprite to target height
+    target_h = int(h * 1.04)
+    scale = target_h / max(1, spr.height)
+    target_w = max(1, int(spr.width * scale))
+    spr = spr.resize((target_w, target_h), Image.LANCZOS)
+    # flip for facing direction
+    if pose.get("face_dir", 1) < 0:
+        spr = ImageOps.mirror(spr)
+    x = int(cx - target_w / 2)
+    y = int(ground_y - target_h)
+    frame.alpha_composite(spr, (x, y))
+    return True
+
+
 def render_frames(scenes: list[dict], out_dir: Path, size=(540, 960), fps: int = 25) -> list[Path]:
     """scenes: [{action, seconds, bg, face, move: (x0f, x1f) center fractions}]"""
     W, H = size
@@ -1419,29 +1647,51 @@ def render_frames(scenes: list[dict], out_dir: Path, size=(540, 960), fps: int =
                         if close_focus:
                             mgy = mgy + mh * 0.28
                             mh = mh * 1.5
-                        if m.get("outfit") == "greenhat":
-                            _draw_greenhat(frame, mx, mgy, mh, mpose, face=m.get("face", "smile"))
-                        else:
-                            _draw_anime_reflected(frame, mx, mgy, mh, mpose, m.get("face", "smile"),
-                                                  m.get("outfit", "school"), m.get("hair", "silver"))
+                        # Prefer Blender-rendered 3D character sprites when available
+                        used_blender = False
+                        if sc.get("use_blender"):
+                            used_blender = bool(_draw_blender_actor(frame, mx, mgy, mh, mpose, m.get("face", "smile"),
+                                                                    m.get("outfit", "school"), m.get("hair", "silver"),
+                                                                    m.get("action", "idle"), lt + mi * 0.2))
+                        if not used_blender:
+                            if m.get("outfit") == "greenhat":
+                                _draw_greenhat(frame, mx, mgy, mh, mpose, face=m.get("face", "smile"))
+                            else:
+                                _draw_anime_reflected(frame, mx, mgy, mh, mpose, m.get("face", "smile"),
+                                                      m.get("outfit", "school"), m.get("hair", "silver"))
                 elif sc.get("framing") == "closeup":
-                    if sc.get("outfit") == "greenhat":
-                        _draw_greenhat(frame, cx, gy + h * 0.30, h * 1.55, pose, face=sc.get("face", "smile"))
-                    else:
-                        _draw_anime_reflected(frame, cx, gy + h * 0.30, h * 1.55, pose, sc.get("face", "smile"),
-                                              sc.get("outfit", "school"), sc.get("hair", "silver"))
+                    used_blender = False
+                    if sc.get("use_blender"):
+                        used_blender = bool(_draw_blender_actor(frame, cx, gy + h * 0.30, h * 1.55, pose, sc.get("face", "smile"),
+                                                                sc.get("outfit", "school"), sc.get("hair", "silver"),
+                                                                sc.get("action", "idle"), lt))
+                    if not used_blender:
+                        if sc.get("outfit") == "greenhat":
+                            _draw_greenhat(frame, cx, gy + h * 0.30, h * 1.55, pose, face=sc.get("face", "smile"))
+                        else:
+                            _draw_anime_reflected(frame, cx, gy + h * 0.30, h * 1.55, pose, sc.get("face", "smile"),
+                                                  sc.get("outfit", "school"), sc.get("hair", "silver"))
                 else:
-                    if sc.get("outfit") == "greenhat":
-                        _draw_greenhat(frame, cx, gy, h, pose, face=sc.get("face", "smile"))
-                    else:
-                        _draw_anime_reflected(frame, cx, gy, h, pose, sc.get("face", "smile"),
-                                              sc.get("outfit", "school"), sc.get("hair", "silver"))
+                    used_blender = False
+                    if sc.get("use_blender"):
+                        used_blender = bool(_draw_blender_actor(frame, cx, gy, h, pose, sc.get("face", "smile"),
+                                                                sc.get("outfit", "school"), sc.get("hair", "silver"),
+                                                                sc.get("action", "idle"), lt))
+                    if not used_blender:
+                        if sc.get("outfit") == "greenhat":
+                            _draw_greenhat(frame, cx, gy, h, pose, face=sc.get("face", "smile"))
+                        else:
+                            _draw_anime_reflected(frame, cx, gy, h, pose, sc.get("face", "smile"),
+                                                  sc.get("outfit", "school"), sc.get("hair", "silver"))
             else:
                 draw_stickman(frame, cx, gy, h, pose, face=sc.get("face", "smile"))
             if sc.get("fx"):
                 _draw_fx(frame, sc["fx"], cx, gy, h, lt, si * 3 + 1, W, H)
             if sc.get("punch"):
                 _draw_punch(frame, sc["punch"], W, H, lt)
+            # Cinematic post FX for "real Roblox/viral short" look
+            if sc.get("style") == "roblox" or sc.get("vfx", True):
+                frame = apply_cinematic_vfx(frame.convert("RGBA"), sc, lt, si).convert("RGB")
             pth = out_dir / f"f{idx:05d}.png"
             frame.convert("RGB").save(pth)
             files.append(pth)
@@ -1509,6 +1759,18 @@ def render_stickman_video(script: str, title: str, fmt: str, voice: str, kind: s
     hero_outfit = _hero_outfits[int(hashlib.sha256(("clothes:" + (title or "hero")).encode()).hexdigest()[:8], 16) % len(_hero_outfits)]
     _bg_alt_cycle = ["stage", "field", "gate", "rain_street", "hospital", "hallway", "cafeteria"]
     prev_bg = None
+    # Blender 3D characters: enabled by default for roblox style when sprites exist;
+    # set BLENDER_CHARACTERS=1 to auto-render via Blender, 0 to disable.
+    use_blender = False
+    if kind == "roblox" and os.getenv("BLENDER_CHARACTERS", "auto").lower() != "0":
+        wanted = {"greenhat" if town else hero_outfit}
+        if _blender_preload and os.getenv("BLENDER_CHARACTERS", "auto").lower() == "1":
+            status = _blender_preload(wanted)
+            use_blender = any(status.values())
+        else:
+            # auto: use pre-rendered sprites if present, no Blender launch required
+            from blender_assets import sprites_ready as _sprites_ready
+            use_blender = any(_sprites_ready(c) for c in wanted)
     for i, s in enumerate(sents):
         scene = {
             "action": town_actions[i % len(town_actions)] if town else _action_for(s, i),
@@ -1518,6 +1780,8 @@ def render_stickman_video(script: str, title: str, fmt: str, voice: str, kind: s
             "style": kind,
             "move": (0.38, 0.62) if i % 2 else (0.62, 0.38),
             "punch": _punch_for(s, i, title),
+            "vfx": kind == "roblox",   # cinematic VFX for viral Roblox-look shorts
+            "use_blender": use_blender,
         }
         if town:
             scene["outfit"] = "greenhat"
