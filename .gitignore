@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+output/
+.env
+client_secrets.json
+token.json
+*.pyc
