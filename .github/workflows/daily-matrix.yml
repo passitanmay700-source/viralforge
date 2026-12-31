@@ -2,7 +2,8 @@ name: ViralForge Daily Matrix (parallel cloud)
 
 # One GitHub machine per video, all 6 at once (4 Shorts + 2 Longs).
 # Daily schedule lives HERE (03:45 UTC); the main daily.yml is manual-only
-# now to avoid double uploads. Each leg renders and uploads exactly 1 video.
+# now to avoid double uploads. Each leg renders and uploads exactly 1 video,
+# using a distinct original cinematic horror story per seed offset.
 
 on:
   schedule:
@@ -19,10 +20,10 @@ on:
         type: boolean
         default: false
       style:
-        description: "mix = rotate cartoon/stickman/roblox per leg (default)"
+        description: "cinematic = full-3D Blender Roblox horror (default); mix rotates styles per leg"
         type: choice
-        default: mix
-        options: [mix, cartoon, stickman, roblox, slides]
+        default: cinematic
+        options: [cinematic, mix, cartoon, stickman, roblox, slides]
 
 permissions:
   contents: read
@@ -34,7 +35,7 @@ concurrency:
 jobs:
   render-one:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 360  # 6 hours max per leg (software EEVEE on llvmpipe has no GPU)
     strategy:
       fail-fast: false
       max-parallel: 6
@@ -54,18 +55,54 @@ jobs:
           python-version: "3.12"
           cache: pip
 
-      - name: Install ffmpeg + fonts
+      - name: Resolve effective style
+        id: cfg
+        run: echo "style=${{ inputs.style || vars.VIDEO_STYLE || 'cinematic' }}" >> "$GITHUB_OUTPUT"
+
+      - name: Install ffmpeg + fonts + headless GL/Xvfb libraries (Blender EEVEE)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
+          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core fonts-liberation \
+            xvfb libgl1-mesa-dri libglx-mesa0 libegl1 libgl1 libx11-6 libxi6 \
+            libxrender1 libxext6 libxfixes3 libsm6 libice6 libxkbcommon0
+          sudo apt-get install -y -qq libasound2t64 || sudo apt-get install -y -qq libasound2
+
+      - name: Cache portable Blender
+        uses: actions/cache@v4
+        with:
+          path: ~/opt/blender-4.5.9
+          key: blender-portable-4.5.9-linux-x64
+
+      - name: Install Blender 4.5.9 LTS (portable)
+        run: |
+          set -e
+          BV="4.5.9"
+          DEST="$HOME/opt/blender-$BV"
+          if [ ! -x "$DEST/blender" ]; then
+            mkdir -p "$DEST" /tmp/blender_dl
+            cd /tmp/blender_dl
+            F="blender-$BV-linux-x64.tar.xz"
+            curl -fL --retry 3 --retry-delay 5 -o "$F" \
+              "https://download.blender.org/release/Blender4.5/$F" || \
+            curl -fL --retry 3 --retry-delay 5 -o "$F" \
+              "https://mirrors.ocf.berkeley.edu/blender/release/Blender4.5/$F"
+            tar -xf "$F" -C "$DEST" --strip-components=1
+            cd "$GITHUB_WORKSPACE"
+            rm -rf /tmp/blender_dl
+          fi
+          sudo chmod -R a+rX "$DEST"
+          sudo ln -sf "$DEST/blender" /usr/local/bin/blender
+          /usr/local/bin/blender --version
 
       - name: Install Python deps
         run: pip install -r requirements.txt
 
-      - name: Install Playwright chromium (cartoon engine)
+      - name: Install Playwright chromium (non-cinematic styles only)
+        if: steps.cfg.outputs.style != 'cinematic'
         run: python -m playwright install --with-deps chromium
 
-      - name: Generate 3D backgrounds (stickman/roblox styles)
+      - name: Generate 3D backgrounds (stickman/roblox styles only)
+        if: steps.cfg.outputs.style != 'cinematic'
         run: |
           python scripts/make_bg3d.py "9:16"
           python scripts/make_bg3d.py "16:9"
@@ -93,19 +130,32 @@ jobs:
           ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
           ELEVENLABS_VOICE_ID: ${{ vars.ELEVENLABS_VOICE_ID }}
           ELEVENLABS_FORMATS: ${{ vars.ELEVENLABS_FORMATS || 'shorts' }}
+          BLENDER_PATH: /usr/local/bin/blender
+          CINEMATIC_QUALITY: ${{ vars.CINEMATIC_QUALITY || 'cloud' }}
+          CINEMATIC_NARRATOR_VOICE: ${{ vars.CINEMATIC_NARRATOR_VOICE || 'en-US-GuyNeural' }}
+          CINEMATIC_LONG_CHAPTERS: ${{ vars.CINEMATIC_LONG_CHAPTERS || '4' }}
+          CINEMATIC_BLENDER_TIMEOUT: ${{ vars.CINEMATIC_BLENDER_TIMEOUT || '7200' }}
+          WATERMARK_TEXT: ${{ vars.WATERMARK_TEXT || 'VIRALFORGE' }}
+          PYTHONUNBUFFERED: "1"
         run: |
-          STYLE="${{ inputs.style || vars.VIDEO_STYLE || 'mix' }}"
+          STYLE="${{ steps.cfg.outputs.style }}"
           if [ "${{ inputs.dry_run }}" = "true" ]; then
             python scripts/run_daily.py --format "${{ matrix.fmt }}" --style "$STYLE" --seed-offset "${{ matrix.idx }}" --shorts-count 1 --longs-count 1 --dry-run
           else
             python scripts/run_daily.py --format "${{ matrix.fmt }}" --style "$STYLE" --seed-offset "${{ matrix.idx }}" --shorts-count 1 --longs-count 1
           fi
 
-      - name: Save video + metadata as artifact (backup copy)
+      - name: Save video + metadata as artifact (backup copy, without intermediates)
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: viralforge-matrix-${{ matrix.fmt }}-${{ matrix.idx }}-${{ github.run_id }}
-          path: output/
+          path: |
+            output/
+            !output/**/cine_frames3d/**
+            !output/**/voice_beats/**
+            !output/**/cine_work/**
+            !output/**/*.wav
+            !output/**/*.npy
           if-no-files-found: ignore
           retention-days: 14

@@ -1,10 +1,10 @@
 name: ViralForge Daily (cloud, no PC needed)
 
 on:
-  # NOTE: daily scheduling moved to daily-matrix.yml (parallel jobs). The main
-  # workflow is manual-dispatch only now, to avoid double daily uploads/quota.
-  # schedule:
-  #   - cron: "30 3 * * *"
+  # NOTE: daily scheduling lives in daily-matrix.yml (parallel jobs, one video per
+  # machine). This workflow is manual-dispatch only, to avoid double uploads/quota.
+  # For full cinematic 4 Shorts + 2 Longs batches, prefer "ViralForge Daily Matrix"
+  # (or run this manual job with smaller counts — llvmpipe CPU rendering is slower than a GPU).
   workflow_dispatch:
     inputs:
       privacy:
@@ -22,19 +22,19 @@ on:
         default: both
         options: [both, shorts, long]
       style:
-        description: "mix = rotate cartoon/stickman/roblox per video (default)"
+        description: "cinematic = full-3D Blender Roblox horror (default); mix = rotate styles"
         type: choice
-        default: mix
-        options: [mix, cartoon, stickman, roblox, slides]
+        default: cinematic
+        options: [cinematic, mix, cartoon, stickman, roblox, slides]
       shorts_count:
         description: "Shorts to make (max 6/day total uploads on free API quota)"
         type: choice
-        default: "4"
+        default: "2"
         options: ["0", "1", "2", "3", "4"]
       longs_count:
         description: "Long videos to make"
         type: choice
-        default: "2"
+        default: "1"
         options: ["0", "1", "2", "3"]
 
 permissions:
@@ -47,7 +47,7 @@ concurrency:
 jobs:
   make-and-upload:
     runs-on: ubuntu-latest
-    timeout-minutes: 360  # GitHub maximum per job (6 hours) — cartoon rendering is slow
+    timeout-minutes: 360  # GitHub maximum per job (6 hours) — 3D software rendering is slow
     steps:
       - uses: actions/checkout@v4
 
@@ -56,18 +56,54 @@ jobs:
           python-version: "3.12"
           cache: pip
 
-      - name: Install ffmpeg + fonts
+      - name: Resolve effective style
+        id: cfg
+        run: echo "style=${{ inputs.style || vars.VIDEO_STYLE || 'cinematic' }}" >> "$GITHUB_OUTPUT"
+
+      - name: Install ffmpeg + fonts + headless GL/Xvfb libraries (Blender EEVEE)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
+          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core fonts-liberation \
+            xvfb libgl1-mesa-dri libglx-mesa0 libegl1 libgl1 libx11-6 libxi6 \
+            libxrender1 libxext6 libxfixes3 libsm6 libice6 libxkbcommon0
+          sudo apt-get install -y -qq libasound2t64 || sudo apt-get install -y -qq libasound2
+
+      - name: Cache portable Blender
+        uses: actions/cache@v4
+        with:
+          path: ~/opt/blender-4.5.9
+          key: blender-portable-4.5.9-linux-x64
+
+      - name: Install Blender 4.5.9 LTS (portable)
+        run: |
+          set -e
+          BV="4.5.9"
+          DEST="$HOME/opt/blender-$BV"
+          if [ ! -x "$DEST/blender" ]; then
+            mkdir -p "$DEST" /tmp/blender_dl
+            cd /tmp/blender_dl
+            F="blender-$BV-linux-x64.tar.xz"
+            curl -fL --retry 3 --retry-delay 5 -o "$F" \
+              "https://download.blender.org/release/Blender4.5/$F" || \
+            curl -fL --retry 3 --retry-delay 5 -o "$F" \
+              "https://mirrors.ocf.berkeley.edu/blender/release/Blender4.5/$F"
+            tar -xf "$F" -C "$DEST" --strip-components=1
+            cd "$GITHUB_WORKSPACE"
+            rm -rf /tmp/blender_dl
+          fi
+          sudo chmod -R a+rX "$DEST"
+          sudo ln -sf "$DEST/blender" /usr/local/bin/blender
+          /usr/local/bin/blender --version
 
       - name: Install Python deps
         run: pip install -r requirements.txt
 
-      - name: Install Playwright chromium (cartoon engine)
+      - name: Install Playwright chromium (non-cinematic styles only)
+        if: steps.cfg.outputs.style != 'cinematic'
         run: python -m playwright install --with-deps chromium
 
-      - name: Generate 3D backgrounds (stickman/roblox styles)
+      - name: Generate 3D backgrounds (stickman/roblox styles only)
+        if: steps.cfg.outputs.style != 'cinematic'
         run: |
           python scripts/make_bg3d.py "9:16"
           python scripts/make_bg3d.py "16:9"
@@ -95,22 +131,35 @@ jobs:
           ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
           ELEVENLABS_VOICE_ID: ${{ vars.ELEVENLABS_VOICE_ID }}
           ELEVENLABS_FORMATS: ${{ vars.ELEVENLABS_FORMATS || 'shorts' }}
+          BLENDER_PATH: /usr/local/bin/blender
+          CINEMATIC_QUALITY: ${{ vars.CINEMATIC_QUALITY || 'cloud' }}
+          CINEMATIC_NARRATOR_VOICE: ${{ vars.CINEMATIC_NARRATOR_VOICE || 'en-US-GuyNeural' }}
+          CINEMATIC_LONG_CHAPTERS: ${{ vars.CINEMATIC_LONG_CHAPTERS || '4' }}
+          CINEMATIC_BLENDER_TIMEOUT: ${{ vars.CINEMATIC_BLENDER_TIMEOUT || '7200' }}
+          WATERMARK_TEXT: ${{ vars.WATERMARK_TEXT || 'VIRALFORGE' }}
+          PYTHONUNBUFFERED: "1"
         run: |
           FORMAT="${{ inputs.format || vars.VIDEO_FORMAT || 'both' }}"
-          STYLE="${{ inputs.style || vars.VIDEO_STYLE || 'mix' }}"
-          SHORTS_N="${{ inputs.shorts_count || vars.SHORTS_PER_DAY || '4' }}"
-          LONGS_N="${{ inputs.longs_count || vars.LONGS_PER_DAY || '2' }}"
+          STYLE="${{ steps.cfg.outputs.style }}"
+          SHORTS_N="${{ inputs.shorts_count || vars.SHORTS_PER_DAY || '2' }}"
+          LONGS_N="${{ inputs.longs_count || vars.LONGS_PER_DAY || '1' }}"
           if [ "${{ inputs.dry_run }}" = "true" ]; then
             python scripts/run_daily.py --format "$FORMAT" --style "$STYLE" --shorts-count "$SHORTS_N" --longs-count "$LONGS_N" --dry-run
           else
             python scripts/run_daily.py --format "$FORMAT" --style "$STYLE" --shorts-count "$SHORTS_N" --longs-count "$LONGS_N"
           fi
 
-      - name: Save video + metadata as artifact (backup copy)
+      - name: Save video + metadata as artifact (backup copy, without intermediates)
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: viralforge-${{ github.run_id }}
-          path: output/
+          path: |
+            output/
+            !output/**/cine_frames3d/**
+            !output/**/voice_beats/**
+            !output/**/cine_work/**
+            !output/**/*.wav
+            !output/**/*.npy
           if-no-files-found: ignore
           retention-days: 14
