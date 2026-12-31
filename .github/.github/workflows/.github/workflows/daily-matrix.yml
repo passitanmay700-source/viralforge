@@ -1,0 +1,171 @@
+name: ViralForge Daily Matrix (parallel cloud)
+
+# One GitHub machine per video, all 6 at once (4 Shorts + 2 Longs).
+# Daily schedule lives HERE (03:45 UTC); the main daily.yml is manual-only
+# now to avoid double uploads. Each leg renders and uploads exactly 1 video,
+# using a distinct original cinematic horror story per seed offset.
+
+on:
+  schedule:
+    - cron: "45 3 * * *"
+  workflow_dispatch:
+    inputs:
+      privacy:
+        description: "Upload privacy"
+        type: choice
+        default: private
+        options: [private, unlisted, public]
+      dry_run:
+        description: "Make the video but do NOT upload"
+        type: boolean
+        default: false
+      style:
+        description: "cinematic = full-3D Blender Roblox horror (default); mix rotates styles per leg"
+        type: choice
+        default: cinematic
+        options: [cinematic, mix, cartoon, stickman, roblox, slides]
+      quality:
+        description: "Cinematic 3D quality/speed profile for every parallel leg"
+        type: choice
+        default: cloud
+        options: [cloud, fast, high]
+      render_shards:
+        description: "Parallel Blender frame shards inside each runner (1-4; default 2)"
+        type: string
+        default: "2"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: viralforge-daily-matrix
+  cancel-in-progress: false
+
+jobs:
+  render-one:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360  # 6 hours max per leg (software EEVEE on llvmpipe has no GPU)
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        include:
+          - {fmt: shorts, idx: 0}
+          - {fmt: shorts, idx: 1}
+          - {fmt: shorts, idx: 2}
+          - {fmt: shorts, idx: 3}
+          - {fmt: long, idx: 4}
+          - {fmt: long, idx: 5}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Resolve effective style
+        id: cfg
+        run: echo "style=${{ inputs.style || vars.VIDEO_STYLE || 'cinematic' }}" >> "$GITHUB_OUTPUT"
+
+      - name: Install ffmpeg + fonts + headless GL/Xvfb libraries (Blender EEVEE)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core fonts-liberation \
+            xvfb libgl1-mesa-dri libglx-mesa0 libegl1 libgl1 libx11-6 libxi6 \
+            libxrender1 libxext6 libxfixes3 libsm6 libice6 libxkbcommon0
+          sudo apt-get install -y -qq libasound2t64 || sudo apt-get install -y -qq libasound2
+
+      - name: Cache portable Blender
+        uses: actions/cache@v4
+        with:
+          path: ~/opt/blender-4.5.9
+          key: blender-portable-4.5.9-linux-x64
+
+      - name: Install Blender 4.5.9 LTS (portable)
+        run: |
+          set -e
+          BV="4.5.9"
+          DEST="$HOME/opt/blender-$BV"
+          if [ ! -x "$DEST/blender" ]; then
+            mkdir -p "$DEST" /tmp/blender_dl
+            cd /tmp/blender_dl
+            F="blender-$BV-linux-x64.tar.xz"
+            curl -fL --retry 3 --retry-delay 5 -o "$F" \
+              "https://download.blender.org/release/Blender4.5/$F" || \
+            curl -fL --retry 3 --retry-delay 5 -o "$F" \
+              "https://mirrors.ocf.berkeley.edu/blender/release/Blender4.5/$F"
+            tar -xf "$F" -C "$DEST" --strip-components=1
+            cd "$GITHUB_WORKSPACE"
+            rm -rf /tmp/blender_dl
+          fi
+          sudo chmod -R a+rX "$DEST"
+          sudo ln -sf "$DEST/blender" /usr/local/bin/blender
+          /usr/local/bin/blender --version
+
+      - name: Install Python deps
+        run: pip install -r requirements.txt
+
+      - name: Install Playwright chromium (non-cinematic styles only)
+        if: steps.cfg.outputs.style != 'cinematic'
+        run: python -m playwright install --with-deps chromium
+
+      - name: Generate 3D backgrounds (stickman/roblox styles only)
+        if: steps.cfg.outputs.style != 'cinematic'
+        run: |
+          python scripts/make_bg3d.py "9:16"
+          python scripts/make_bg3d.py "16:9"
+
+      - name: Restore already-used topics
+        run: mkdir -p output
+      - uses: actions/cache@v4
+        with:
+          path: output/seen.json
+          key: viralforge-seen-matrix-${{ github.run_id }}-${{ matrix.idx }}
+          restore-keys: viralforge-seen-
+
+      - name: Make + upload one video (${{ matrix.fmt }} #${{ matrix.idx }})
+        env:
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          UPLOAD_PRIVACY: ${{ inputs.privacy || vars.UPLOAD_PRIVACY || 'private' }}
+          NEWS_QUERIES: ${{ vars.NEWS_QUERIES }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_BASE_URL: ${{ vars.LLM_BASE_URL }}
+          LLM_MODEL: ${{ vars.LLM_MODEL }}
+          TTS_VOICES: ${{ vars.TTS_VOICES }}
+          TTS_VOICE: ${{ vars.TTS_VOICE }}
+          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+          ELEVENLABS_VOICE_ID: ${{ vars.ELEVENLABS_VOICE_ID }}
+          ELEVENLABS_FORMATS: ${{ vars.ELEVENLABS_FORMATS || 'shorts' }}
+          BLENDER_PATH: /usr/local/bin/blender
+          CINEMATIC_QUALITY: ${{ inputs.quality || vars.CINEMATIC_QUALITY || 'cloud' }}
+          CINEMATIC_RENDER_SHARDS: ${{ inputs.render_shards || vars.CINEMATIC_RENDER_SHARDS || '2' }}
+          CINEMATIC_NARRATOR_VOICE: ${{ vars.CINEMATIC_NARRATOR_VOICE || 'en-US-GuyNeural' }}
+          CINEMATIC_LONG_CHAPTERS: ${{ vars.CINEMATIC_LONG_CHAPTERS || '4' }}
+          CINEMATIC_BLENDER_TIMEOUT: ${{ vars.CINEMATIC_BLENDER_TIMEOUT || '10800' }}
+          WATERMARK_TEXT: ${{ vars.WATERMARK_TEXT || 'VIRALFORGE' }}
+          PYTHONUNBUFFERED: "1"
+        run: |
+          STYLE="${{ steps.cfg.outputs.style }}"
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            python scripts/run_daily.py --format "${{ matrix.fmt }}" --style "$STYLE" --seed-offset "${{ matrix.idx }}" --shorts-count 1 --longs-count 1 --dry-run
+          else
+            python scripts/run_daily.py --format "${{ matrix.fmt }}" --style "$STYLE" --seed-offset "${{ matrix.idx }}" --shorts-count 1 --longs-count 1
+          fi
+
+      - name: Save video + metadata as artifact (backup copy, without intermediates)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: viralforge-matrix-${{ matrix.fmt }}-${{ matrix.idx }}-${{ github.run_id }}
+          path: |
+            output/
+            !output/**/cine_frames3d/**
+            !output/**/voice_beats/**
+            !output/**/cine_work/**
+            !output/**/*.wav
+            !output/**/*.npy
+          if-no-files-found: ignore
+          retention-days: 14

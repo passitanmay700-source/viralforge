@@ -87,12 +87,63 @@ software OpenGL (`libgl1-mesa-dri`, `libegl1`, ...) and `xvfb`. On Linux without
 (llvmpipe software rasterizer for EEVEE).
 
 Honest performance expectations on free 4-vCPU GitHub-hosted runners (no GPU):
-- Blender startup + shader compilation on llvmpipe takes several minutes per scene load.
-- `cloud` profile renders at reduced 3D resolution/frame rate and upscales cleanly before full-res text overlays.
-- A Short typically takes **~30–90 minutes** per machine; a 4-chapter Long takes **~2–4 hours** (job `timeout-minutes: 360`, Blender subprocess timeout 2 h via `CINEMATIC_BLENDER_TIMEOUT`).
+- Blender startup + shader compilation on llvmpipe takes several minutes **per shard process** (shards duplicate scene setup, but render frames in parallel).
+- `cloud` profile renders at an HD-balanced `480×854` / `854×480` at 8 fps 3D, then upscales + sharpens to full 1080p before the full-res text overlays; 2 frame shards run concurrently by default.
+- A Short typically takes **~25–75 minutes** per matrix leg; a 4-chapter Long takes **~1.5–3.5 hours** (job `timeout-minutes: 360`, Blender wall timeout 3 h via `CINEMATIC_BLENDER_TIMEOUT`). Use the `fast` quality or `CINEMATIC_LONG_CHAPTERS=2` for quicker first runs.
 - Public GitHub repos get **free GitHub Actions minutes**; private repos consume included monthly minutes quickly.
 - Partial renders (`>=1` frame, `<85%` complete on timeout/error) are filled from nearest rendered 3D frames and still produce a finished video. If Blender fails completely, a procedural 3D-style fallback renderer keeps the pipeline alive.
 - Matrix legs use `seed-offset` (`0..5`) so all 6 parallel jobs pick **6 different horror stories** automatically.
+
+---
+
+## 1b. Parallel rendering & speed techniques (website → GitHub Actions)
+
+The website control panel (`website/index.html` → `#control`) is the intended trigger:
+its **🚀 Parallel Matrix** button dispatches `daily-matrix.yml`, and **Run custom batch**
+dispatches `daily.yml`. Uploads happen only because that dispatched workflow runs
+`run_daily.py`; privacy defaults to `private`.
+
+There are **two levels of parallelism**:
+
+1. **Video-level — 6 GitHub machines at once.** `daily-matrix.yml` runs 4 Shorts + 2 Longs
+   as 6 separate matrix legs (`seed-offset` 0..5 → 6 different stories). Each runner renders
+   exactly one video, so a slow Long never blocks the Shorts.
+2. **Frame-level — Blender shards inside one runner.** `cinematic_roblox.py` splits the
+   contiguous 3D frame range into `CINEMATIC_RENDER_SHARDS` disjoint ranges and launches one
+   Blender process per shard (`blender_story_render.py --start A --end B`). Shards write
+   disjoint `f_000xx.png` names into the same folder, so frames merge with zero copying.
+   Each shard is pinned to `vCPU / shards` threads via `LP_NUM_THREADS`, `OMP_NUM_THREADS`,
+   `OPENBLAS_NUM_THREADS`, … so `shards × threads ≈ vCPUs` (default **2 shards × 2 threads**
+   on 4-vCPU cloud runners; **1 shard** on local GPU/EEVEE). Set
+   `CINEMATIC_RENDER_SHARDS=1..4` (or the website's *Parallel Blender shards* selector) to tune.
+
+A monitor thread per shard reads Blender output through a queue (silent shader compiles can
+never block the wall-clock timeout), kills only its own process group on deadline, and — as
+soon as the renderer prints `DONE rendered … frames` — terminates Blender after a 6 s grace
+instead of waiting for Blender 5.x's multi-minute EEVEE teardown. Partial shard/frame output
+still goes through the existing nearest-neighbour frame fill, and a total Blender failure
+falls back to the procedural frame renderer, so a video is always produced.
+
+**Other speed / quality decisions (all in code + the `cloud` profile):**
+
+| Technique | Setting |
+|---|---|
+| HD-balanced internal 3D resolution | `480×854` / `854×480` (cloud), upscaled + sharpened to 1080×1920 / 1920×1080; override with `CINEMATIC_3D_W/H` or the website quality selector (`fast` 360p, `high` 540p) |
+| Low 3D frame rate, smooth output | render 3D at 8 fps (cloud) / 12 fps (high), post blends/holds to 24 fps |
+| EEVEE samples | 8 (cloud) / 6 (fast) / 16 (high) |
+| Expensive effects off in software GL | DOF off, ray tracing off, bloom done in numpy, motion blur off |
+| Volumetric fog cheap | tile `16`, 8 samples, no volumetric shadows, step rate 2.0, max 64 steps |
+| Shadow lights limited | only `spot_main` + `rim` cast shadows (cloud) |
+| Scene reuse | `use_persistent_data=True`, one shared lighting rig, set collection visibility toggles (no rebuild per shot) |
+| Frame budget guard | auto-lowers `fps_3d` if `active_seconds × fps > max_frames` (cloud 1100) |
+| PNG write speed | 8-bit RGB, compression 20 |
+| CI environment | portable cached Blender 4.5.9 LTS, Mesa llvmpipe + `xvfb-run`, `LIBGL_ALWAYS_SOFTWARE=1` |
+| Resilience | 2 h default Blender wall cap (`CINEMATIC_BLENDER_TIMEOUT`, workflows set 3 h), process-group kill + orphan `pkill`, nearest-frame fill, procedural fallback |
+
+Honest expectation: frame sharding helps most on CPU/llvmpipe where independent frames avoid
+intra-frame tile barriers; on a local GPU keep shards at 1 (multiple GL contexts contend).
+Actual cloud time varies with runner load — the matrix + sharding + reduced cloud profile are
+chosen so each leg stays inside the 6 h job limit.
 
 ---
 
