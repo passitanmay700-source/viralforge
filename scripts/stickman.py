@@ -989,6 +989,10 @@ def draw_robo_anime(img: Image.Image, cx: float, ground_y: float, h: float, pose
         fx, fy = j[f"foot{name}"]
         d.rounded_rectangle([fx - 0.055 * h, fy - 0.028 * h, fx + 0.075 * h, fy + 0.022 * h],
                             radius=int(0.02 * h), fill=oc["shoes"] + (255,))
+    if outfit == "mom":  # adult skirt (not a school uniform): trapezoid waist->knees over the legs
+        d.polygon([(j["hip"][0] - 0.095 * h, j["hip"][1] - 0.02 * h), (j["hip"][0] + 0.095 * h, j["hip"][1] - 0.02 * h),
+                   (j["hip"][0] + 0.17 * h, j["hip"][1] + 0.30 * h), (j["hip"][0] - 0.17 * h, j["hip"][1] + 0.30 * h)],
+                  fill=(122, 110, 92, 255), outline=(84, 74, 60, 255))
     if outfit == "demon":  # small dark-red wings behind the shoulders (Kael)
         for sgn in (-1, 1):
             d.polygon([(cx + sgn * 0.04 * h, j["neck"][1] + 0.03 * h),
