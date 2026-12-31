@@ -57,17 +57,24 @@ module.exports = async (req, res) => {
     return res.end(page('Setup missing', '<h2>Server setup missing</h2><p>Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in the Vercel project environment variables.</p>'));
   }
 
-  const tokenResp = await fetch('https://oauth2.googleapis.com/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      code,
-      client_id: clientId,
-      client_secret: clientSecret,
-      redirect_uri: `${proto}://${host}/api/auth/callback`,
-      grant_type: 'authorization_code',
-    }).toString(),
-  });
+  let tokenResp;
+  try {
+    tokenResp = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        code,
+        client_id: clientId,
+        client_secret: clientSecret,
+        redirect_uri: `${proto}://${host}/api/auth/callback`,
+        grant_type: 'authorization_code',
+      }).toString(),
+    });
+  } catch (e) {
+    res.statusCode = 502;
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    return res.end(page('Connection failed', `<h2>Could not reach Google</h2><p>${esc(e.message || 'Network error')}. Please go back to ViralForge and try connecting again.</p>`));
+  }
   const data = await tokenResp.json().catch(() => ({}));
 
   if (!tokenResp.ok || !data.refresh_token) {
