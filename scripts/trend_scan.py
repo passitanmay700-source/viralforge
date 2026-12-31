@@ -151,6 +151,57 @@ def _finalize(topic: dict, seen: set, errors: list, fresh_count: int) -> dict:
     return topic
 
 
+_STORY_CHARS = ["mafia dad", "bodyguard", "girlfriend", "best friend", "evil stepdad",
+                "secret admirer", "school bully", "billionaire boss", "robot twin",
+                "time traveler grandpa", "alien neighbor", "haunted school principal", "game master"]
+_STORY_EVENTS = ["sold me for $10 million", "locked me in his basement", "chased me through the city at midnight",
+                 "hid a secret camera in my room", "traded me to a rival gang", "set a trap for me at school",
+                 "stole my winning lottery ticket", "sent me to a dangerous island",
+                 "swapped my homework with a dragon egg", "locked me inside a haunted mansion",
+                 "sent me to Mars without a return ticket", "hid my exam answers under the floorboard",
+                 "challenged me to a duel at midnight", "trapped me inside a video game"]
+# Exact combos resembling known third-party titles are never generated (originality guard)
+_STORY_FORBIDDEN = {
+    ("bodyguard", "sold me for $10 million"),
+    ("girlfriend", "sold me for $10 million"),
+    ("mafia dad", "sold me for $10 million"),
+}
+_STORY_TWISTS = ["but I had already swapped places with him", "turns out I was the heir all along",
+                 "what I found in that room changed everything", "and the real villain was someone else entirely"]
+_STORY_EMOJIS = ["💔", "😳", "👺", "🎯", "🔥", "😱"]
+
+
+def pick_story_topic(seed_offset: int = 0) -> dict:
+    """Original first-person dramatic story premise (KaiPlotArmor-style format, invented here —
+    not copied from any existing video). Deterministic rotation by date + seed_offset."""
+    from datetime import date as _date
+    n = _date.today().toordinal() + seed_offset * 7
+    char = _STORY_CHARS[n % len(_STORY_CHARS)]
+    event = _STORY_EVENTS[(n // len(_STORY_CHARS)) % len(_STORY_EVENTS)]
+    while (char, event) in _STORY_FORBIDDEN:  # rotate event until combo is distinct
+        event = _STORY_EVENTS[(_STORY_EVENTS.index(event) + 1) % len(_STORY_EVENTS)]
+    twist = _STORY_TWISTS[(n // (len(_STORY_CHARS) * len(_STORY_EVENTS))) % len(_STORY_TWISTS)]
+    emoji = _STORY_EMOJIS[n % len(_STORY_EMOJIS)]
+    title = f"My {char} {event} {emoji}"
+    beats = [
+        f"I never thought my {char} would do this to me.",
+        "It started on a normal evening, like any other day.",
+        f"Then I discovered my {char} {event}.",
+        "Every door was locked, and every phone was dead.",
+        "I had to escape before it was too late.",
+        "What I found next changed everything.",
+        f"In the end, {twist}.",
+    ]
+    return {
+        "title": title,
+        "summary": " ".join(beats),
+        "link": "",
+        "query": "story",
+        "story_premise": event,
+        "source_domain": "original story",
+    }
+
+
 def pick_topic(seed_offset: int = 0) -> dict:
     """One viral topic for a Short (daily rotation among the top 10 scorers).
 
