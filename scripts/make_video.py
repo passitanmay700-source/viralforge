@@ -37,10 +37,10 @@ W, H = PORTRAIT            # legacy defaults
 # all sound like the same narrator. Override with TTS_VOICES (comma-separated)
 # or a single legacy TTS_VOICE in the environment.
 DEFAULT_VOICES = [
-    "en-US-GuyNeural",          # male
-    "en-US-AriaNeural",         # female
-    "en-US-JennyNeural",        # female
-    "en-US-ChristopherNeural",  # male
+    "en-US-GuyNeural",   # male, conversational
+    "en-US-AriaNeural",  # female, news-anchor clear
+    "en-US-EricNeural",  # male, professional narrator (clearest articulation)
+    "en-US-JennyNeural", # female, friendly
 ]
 
 
@@ -62,8 +62,32 @@ def pick_voice() -> str:
     return pick_voice_for(date.today().isoformat(), voice_list())
 
 
+def _elevenlabs_tts(text: str, dest) -> bool:
+    """Premium TTS via ElevenLabs REST API when ELEVENLABS_API_KEY is set (optional)."""
+    key = (os.getenv("ELEVENLABS_API_KEY") or "").strip()
+    if not key:
+        return False
+    voice_id = os.getenv("ELEVENLABS_VOICE_ID") or "21m00Tcm4TlvDq8ikWAM"  # premade default voice
+    r = requests.post(
+        f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}",
+        headers={"xi-api-key": key, "Content-Type": "application/json", "Accept": "audio/mpeg"},
+        json={"text": text, "model_id": "eleven_multilingual_v2",
+              "voice_settings": {"stability": 0.5, "similarity_boost": 0.75, "speed": 0.95}},
+        timeout=180,
+    )
+    r.raise_for_status()
+    Path(dest).write_bytes(r.content)
+    return True
+
+
 def tts_save(text: str, voice: str, dest) -> None:
-    """edge-tts with retries at a slightly slower rate (clearer, less robotic)."""
+    """ElevenLabs if configured, else edge-tts with retries at a slightly slower rate."""
+    if (os.getenv("ELEVENLABS_API_KEY") or "").strip():
+        try:
+            if _elevenlabs_tts(text, dest):
+                return
+        except Exception as e:
+            print(f"[tts] ElevenLabs failed ({e}), falling back to edge-tts")
     last = None
     for attempt in range(3):
         try:
@@ -79,6 +103,16 @@ def clean_for_tts(text: str) -> str:
     """Strip symbols/links that a TTS voice would read out as gibberish mid-sentence."""
     text = re.sub(r"https?://\S+|www\.\S+", " ", text)
     text = re.sub(r"\S+@\S+", " ", text)
+    text = re.sub(r"(\d),(?=\d{3}\b)", r"\1", text)  # 1,000 -> 1000 first (before money handling)
+
+    def _money(m: re.Match) -> str:
+        scale = (m.group(2) or "").lower()
+        return f"{m.group(1)} {scale} dollars" if scale else f"{m.group(1)} dollars"
+
+    text = re.sub(r"\$\s*(\d+(?:\.\d+)?)(?:\s+(billion|million|trillion|thousand))?\b", _money, text, flags=re.I)
+    text = re.sub(r"\bvs\.?\b", "versus", text, flags=re.I)
+    text = re.sub(r"\betc\.?\b", "and so on", text, flags=re.I)
+    text = text.replace("Mr.", "Mister").replace("Mrs.", "Missus").replace("Dr.", "Doctor").replace("Prof.", "Professor")
     for sym, word in [("&", " and "), ("%", " percent "), ("$", " dollars "),
                       ("+", " plus "), ("=", " equals ")]:
         text = text.replace(sym, word)
@@ -139,6 +173,7 @@ def llm_script(topic: dict, fmt: str = "shorts", topics: list[dict] | None = Non
             "Write a 3-5 minute horizontal-video narration script for a United States audience in clear American English "
             "(about 650-750 words, plain text only, no markdown, no stage directions) covering these trending stories "
             "in order, one short segment per story, as a engaging daily roundup. Start with a strong hook. "
+            "Near the middle, add one open-loop line that makes viewers keep watching, without inventing facts. "
             "Add only facts supported by the headlines/summaries - do not invent numbers, quotes, or causes. "
             "End with a neutral closing line inviting viewers to follow for tomorrow's roundup. Keep sentences short.\n\n"
             + listing
@@ -149,7 +184,8 @@ def llm_script(topic: dict, fmt: str = "shorts", topics: list[dict] | None = Non
             "Write a 50-70 second vertical-video narration script for a United States audience in clear American English "
             "(about 145-175 words, plain text only, no markdown, no stage directions) about this news topic. "
             "Start with a strong hook question or surprising fact. Add only facts supported by the headline/summary - "
-            "do not invent numbers, quotes, or causes. End with a neutral closing line. Keep sentences short.\n\n"
+            "do not invent numbers, quotes, or causes. Near the middle, add one open-loop line that makes "
+            "viewers keep watching, without inventing facts. End with a neutral closing line. Keep sentences short.\n\n"
             f"Headline: {topic['title']}\nSummary: {topic.get('summary','')}\nSource link: {topic.get('link','')}"
         )
         min_words = 90
@@ -315,12 +351,16 @@ def template_script(topic: dict, fmt: str = "shorts", topics: list[dict] | None 
         for i, t in enumerate(items, 1):
             lines.append(f"Story {i}. {_punct(_clean_title(t))}")
             lines.extend(_punct(s) for s in topic_fact_sentences(t, limit=per_topic))
+            if i == 2 and len(items) > 3:  # open loop before the remaining stories
+                lines.append("And the most surprising story is still coming up.")
         lines.append("That is today's roundup. Follow for tomorrow's top viral stories.")
         return " ".join(lines)
     # Shorts: scored hook (ideas adapted from Jakeschincariol/youtube-agent-skill, MIT):
     # confirm the title fast, one open question, specific beats big. Best scorer wins.
-    lines = [_best_hook_line(_clean_title(topic))]
-    lines.extend(_punct(s) for s in topic_fact_sentences(topic, limit=6))
+    facts = [_punct(s) for s in topic_fact_sentences(topic, limit=6)]
+    if len(facts) >= 3:  # mid-video open loop keeps viewers watching to the end
+        facts.insert(len(facts) // 2, "But that wasn't even the strangest part.")
+    lines = [_best_hook_line(_clean_title(topic))] + facts
     lines.append("We'll keep following this story as it develops.")
     return " ".join(lines)
 
@@ -329,15 +369,39 @@ def build_script(topic: dict, fmt: str = "shorts", topics: list[dict] | None = N
     return clean_for_tts(llm_script(topic, fmt, topics) or template_script(topic, fmt, topics))
 
 
+def _best_title(title: str) -> str:
+    """Pick the strongest title variant by hook panel minus lint penalties
+    (adapted from youtube-agent-skill title/hook ideas, MIT)."""
+    candidates = [title]
+    if not title.endswith("?") and len(title.split()) <= 11:
+        candidates.append(title.rstrip(".") + "?")
+    candidates.append(f"Everyone is talking about this: {title}")
+    best, best_score = title, -1e18
+    for c in dict.fromkeys(candidates):
+        s = _hook_score(c) - 8 * len(lint_title_thumb(c))
+        if s > best_score:
+            best, best_score = c, s
+    return best
+
+
+def _truncate_title(title: str, limit: int) -> str:
+    if len(title) <= limit:
+        return title
+    cut = title[:limit].rsplit(" ", 1)[0]
+    while cut and " " in cut and cut.split()[-1].lower().strip(".,") in _TITLE_STOP:
+        cut = cut.rsplit(" ", 1)[0]  # don't end on "the/a/in..." fragments
+    return cut + "..."
+
+
 def make_title(topic: dict, fmt: str = "shorts", topics: list[dict] | None = None) -> str:
-    title = _clean_title(topic)
+    title = _best_title(_clean_title(topic))
     if fmt == "long":
         if topics and len(topics) > 1:
             cand = f"Today's Viral Roundup: {title} + {len(topics) - 1} more"
             title = cand if len(cand) <= 70 else title  # front-load: YouTube truncates ~70 chars on mobile
-        return title[:67].rsplit(" ", 1)[0] + "..." if len(title) > 70 else title
+        return _truncate_title(title, 67) if len(title) > 70 else title
     if len(title) > 82:
-        title = title[:79].rsplit(" ", 1)[0] + "..."
+        title = _truncate_title(title, 79)
     return f"{title} #shorts"
 
 
@@ -530,7 +594,11 @@ def fetch_scene_image(queries: list[str], dest: Path) -> str | None:
             r = requests.get("https://api.openverse.org/v1/images/",
                              params={"q": q, "page_size": 5}, headers=headers, timeout=25)
             r.raise_for_status()
-            for it in r.json().get("results", []):
+            results = r.json().get("results", [])
+            # Prefer CC0 / public-domain images first (no attribution needed);
+            # other CC licenses still fine — source pages are credited in descriptions.
+            results.sort(key=lambda it: 0 if (it.get("license") or "").lower() in ("cc0", "pdm") else 1)
+            for it in results:
                 url = it.get("url") or ""
                 if not url:
                     continue
@@ -763,7 +831,7 @@ def make_video(topic: dict, fmt: str = "shorts", topics: list[dict] | None = Non
         "lint_warnings": lint_title_thumb(make_title(topic, fmt, topics), _thumb_phrase(_clean_title(topic))),
         "image_sources": image_sources,
         "tags": tags,
-        "category_id": "25" if fmt == "long" else "27",  # News & Politics / Education
+        "category_id": "24",  # Entertainment (channel positioning)
         "script": script,
         "script_words": len(script.split()),
         "thumbnail_path": thumbnail_path,
