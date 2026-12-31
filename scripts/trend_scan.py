@@ -150,12 +150,13 @@ def _finalize(topic: dict, seen: set, errors: list, fresh_count: int) -> dict:
     return topic
 
 
-def pick_topic() -> dict:
+def pick_topic(seed_offset: int = 0) -> dict:
     """One viral topic for a Short (daily rotation among the top 10 scorers).
 
-    If output/topic_override.json exists (a list or single dict), its first
-    entry is used as the topic — for manual topics like a specific niche
-    (e.g. HardToonz) that the free feeds don't surface.
+    seed_offset shifts the daily rotation so parallel matrix jobs pick
+    different topics. If output/topic_override.json exists (a list or single
+    dict), its first entry is used as the topic — for manual topics like a
+    specific niche (e.g. HardToonz) that the free feeds don't surface.
     """
     ov = OUT / "topic_override.json"
     if not ov.exists() and (ROOT / "topic_override.json").exists():
@@ -172,15 +173,21 @@ def pick_topic() -> dict:
             pass
     pool, seen, errors, fresh_count = _scored_pool()
     top = pool[:10]
-    seed = int(hashlib.sha256(date.today().isoformat().encode()).hexdigest(), 16)
+    seed = int(hashlib.sha256(date.today().isoformat().encode()).hexdigest(), 16) + seed_offset * 9973
     topic = _finalize(top[seed % len(top)], seen, errors, fresh_count)
     (OUT / "topic.json").write_text(json.dumps(topic, indent=2, ensure_ascii=False), encoding="utf-8")
     return topic
 
 
-def pick_topics(count: int = 5) -> list[dict]:
-    """Top-N viral topics for a long-form roundup video."""
+def pick_topics(count: int = 5, seed_offset: int = 0) -> list[dict]:
+    """Top-N viral topics for a long-form roundup video.
+
+    seed_offset rotates the pool slice so parallel matrix jobs get different topics.
+    """
     pool, seen, errors, fresh_count = _scored_pool()
+    if seed_offset and pool:
+        k = (seed_offset * count) % len(pool)
+        pool = pool[k:] + pool[:k]
     topics = [_finalize(t, seen, errors, fresh_count) for t in pool[:count]]
     (OUT / "topics.json").write_text(json.dumps(topics, indent=2, ensure_ascii=False), encoding="utf-8")
     return topics

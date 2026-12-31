@@ -39,6 +39,8 @@ def main() -> int:
                     help="cartoon = 2D cartoon engine (default); slides = photo+zoom slides")
     ap.add_argument("--shorts-count", type=int, default=4, help="Shorts to make (default 4)")
     ap.add_argument("--longs-count", type=int, default=2, help="Long videos to make (default 2)")
+    ap.add_argument("--seed-offset", type=int, default=0,
+                    help="topic rotation offset (matrix parallel jobs use distinct offsets)")
     ap.add_argument("--dry-run", action="store_true", help="render only, do not upload")
     ap.add_argument("--privacy", choices=["private", "unlisted", "public"], default=None)
     args = ap.parse_args()
@@ -67,7 +69,7 @@ def main() -> int:
         label = f"{fmt} {idx}"
         try:
             if fmt == "long":
-                topics = pick_topics(5)
+                topics = pick_topics(5, seed_offset=args.seed_offset)
                 if not os.getenv("LLM_API_KEY"):
                     # Length guard: extend the roundup until ~450+ sourced words (~3+ min)
                     est = sum(est_words(t) for t in topics)
@@ -80,7 +82,7 @@ def main() -> int:
                 print(f"TOPIC[{label}]: roundup of {len(topics)} - first: {topic['title']}")
                 meta = make_video(topic, fmt="long", topics=topics, style=args.style)
             else:
-                topic = pick_topic()
+                topic = pick_topic(seed_offset=args.seed_offset)
                 if not os.getenv("LLM_API_KEY"):
                     # Length guard: re-pick (max 6 tries) until a topic has enough
                     # sourced fact sentences for a full ~1-minute Short.
@@ -88,7 +90,7 @@ def main() -> int:
                     while len(topic_fact_sentences(topic, limit=6)) < 5 and tries < 5:
                         tries += 1
                         print(f"[{label}] topic facts too thin, re-picking ({tries}/5)...")
-                        topic = pick_topic()
+                        topic = pick_topic(seed_offset=args.seed_offset + tries)
                 print(f"TOPIC[{label}]: {topic['title']}")
                 meta = make_video(topic, fmt="shorts", style=args.style)
             print(f"[{label}] VIDEO: {meta['video_path']}")
