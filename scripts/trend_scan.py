@@ -85,6 +85,9 @@ def viral_score(c: dict) -> int:
         s += 1
     if 30 <= len(c["title"]) <= 95:
         s += 1
+    # Monetization safety (advertiser-friendly): deprioritize graphic/sensitive news topics
+    if any(w in t for w in ("killed", "death", "dies", "dead", "war", "attack", "blood", "murder", "shooting", "bomb", "explosion")):
+        s -= 6
     return s
 
 
@@ -189,7 +192,10 @@ def pick_story_topic(seed_offset: int = 0) -> dict:
         f"Then I discovered my {char} {event}.",
         "Every door was locked, and every phone was dead.",
         "I had to escape before it was too late.",
-        "What I found next changed everything.",
+        "Every hour brought a new twist I never saw coming.",
+        "Nobody believed me until the evidence appeared.",
+        "I had one chance to fix everything, and the clock was ticking.",
+        "Just when I thought it was all over, the truth came out.",
         f"In the end, {twist}.",
     ]
     return {

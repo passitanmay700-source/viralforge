@@ -69,6 +69,9 @@ def main() -> int:
                 # ONE main storyline per Long (hero/topic -> escalation -> twist), not a roundup
                 if eff_style == "roblox":
                     topic = pick_town_topic(seed_offset=args.seed_offset)
+                elif eff_style in ("stickman", "cartoon"):
+                    # Original story Longs too (monetization-safe: invented narrative, not news reading)
+                    topic = pick_story_topic(seed_offset=args.seed_offset)
                 else:
                     topic = pick_topic(seed_offset=args.seed_offset)
                 topics = [topic]
@@ -78,8 +81,9 @@ def main() -> int:
                 if eff_style == "roblox":
                     # "In This Town" episode: one world-rule story, Green Hat Kid narrator
                     topic = pick_town_topic(seed_offset=args.seed_offset + idx - 1)
-                elif eff_style == "stickman":
-                    # Original first-person dramatic story per Short
+                elif eff_style in ("stickman", "cartoon"):
+                    # Original first-person dramatic story per Short (monetization-safe:
+                    # invented narrative, not a reading of news text)
                     topic = pick_story_topic(seed_offset=args.seed_offset + idx - 1)
                 else:
                     topic = pick_topic(seed_offset=args.seed_offset)
