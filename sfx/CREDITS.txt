@@ -1,0 +1,86 @@
+SOUND CREDITS
+Every sound in this first list is a real recording that its author released into the public domain (CC0) on freesound.org.
+Credit is not required; these are the people who made them. Trimmed, filtered and levelled for this skill.
+Clips were taken from the ESC-50 collection (github.com/karolpiczak/ESC-50), using only clips its licence file marks [CC0].
+
+door-open: "door hinge squeak creak o,c.aiff" by kyles - http://www.freesound.org/people/kyles/sounds/51805/
+door-creak: "Knakande dörr.wav" by Ryding - http://www.freesound.org/people/Ryding/sounds/94355/
+door-creak-long: "CrDr_007.wav" by tec studios - http://www.freesound.org/people/tec%20studios/sounds/107122/
+door-knock: "Knocking on a Door" by thecluegeek - http://www.freesound.org/people/thecluegeek/sounds/140841/
+door-knock-hard: "Door Knock - with urgency.wav" by FreqMan - http://www.freesound.org/people/FreqMan/sounds/144510/
+door-bang: "Window_Knocking_Door_Interior-perspective_Exterior_Bang_Aggressive.wav" by tompallant - http://www.freesound.org/people/tompallant/sounds/261068/
+door-slam: "Window_Knocking_Door_Interior-perspective_Exterior_Bang_Aggressive.wav" by tompallant - http://www.freesound.org/people/tompallant/sounds/261068/
+door-close: "creaking door.wav" by Bratok999 - http://www.freesound.org/people/Bratok999/sounds/173568/
+door-close: "Knocking on a Door" by thecluegeek - http://www.freesound.org/people/thecluegeek/sounds/140841/
+step-wood-1: "footsteps on wood" by Mydo1 - http://www.freesound.org/people/Mydo1/sounds/198962/
+step-wood-2: "footsteps on wood" by Mydo1 - http://www.freesound.org/people/Mydo1/sounds/198962/
+step-wood-3: "footsteps on wood" by Mydo1 - http://www.freesound.org/people/Mydo1/sounds/198962/
+step-wood-4: "footsteps on wood" by Mydo1 - http://www.freesound.org/people/Mydo1/sounds/198962/
+step-stone-1: "Footsteps in Factory Hall on Wood and Concrete.wav" by RutgerMuller - http://www.freesound.org/people/RutgerMuller/sounds/155858/
+step-stone-2: "Footsteps in Factory Hall on Wood and Concrete.wav" by RutgerMuller - http://www.freesound.org/people/RutgerMuller/sounds/155858/
+step-stone-3: "Footsteps in Factory Hall on Wood and Concrete.wav" by RutgerMuller - http://www.freesound.org/people/RutgerMuller/sounds/155858/
+step-stone-4: "Footsteps in Factory Hall on Wood and Concrete.wav" by RutgerMuller - http://www.freesound.org/people/RutgerMuller/sounds/155858/
+step-grass-1: "01-21 Footsteps, sneakers on gravel and leaves.wav" by MentalSanityOff - http://www.freesound.org/people/MentalSanityOff/sounds/218304/
+step-grass-2: "01-21 Footsteps, sneakers on gravel and leaves.wav" by MentalSanityOff - http://www.freesound.org/people/MentalSanityOff/sounds/218304/
+step-grass-3: "01-21 Footsteps, sneakers on gravel and leaves.wav" by MentalSanityOff - http://www.freesound.org/people/MentalSanityOff/sounds/218304/
+step-grass-4: "01-21 Footsteps, sneakers on gravel and leaves.wav" by MentalSanityOff - http://www.freesound.org/people/MentalSanityOff/sounds/218304/
+step-snow-1: "footsteps snow wet crunchy.wav" by lwdickens - http://www.freesound.org/people/lwdickens/sounds/263490/
+step-snow-2: "footsteps snow wet crunchy.wav" by lwdickens - http://www.freesound.org/people/lwdickens/sounds/263490/
+step-snow-3: "footsteps snow wet crunchy.wav" by lwdickens - http://www.freesound.org/people/lwdickens/sounds/263490/
+step-snow-4: "footsteps snow wet crunchy.wav" by lwdickens - http://www.freesound.org/people/lwdickens/sounds/263490/
+footsteps-stairs: "Footsteps Wooden Stairs Squeaking 1.wav" by RutgerMuller - http://www.freesound.org/people/RutgerMuller/sounds/51149/
+footsteps-gravel: "Fotsteg på grus.wav" by Ryding - http://www.freesound.org/people/Ryding/sounds/94344/
+footsteps-leaves: "Fotsteg i på våta löv.wav" by Ryding - http://www.freesound.org/people/Ryding/sounds/94342/
+dog-bark: "Dog Bark 4.wav" by esperri - http://www.freesound.org/people/esperri/sounds/118964/
+dog-barks: "Dog Barks.wav" by UnderlinedDesigns - http://www.freesound.org/people/UnderlinedDesigns/sounds/191687/
+cat-meow: "Cat meow" by philsapphire - http://www.freesound.org/people/philsapphire/sounds/256452/
+cat-meows: "Cat meowing x5" by peridactyloptrix - http://www.freesound.org/people/peridactyloptrix/sounds/214759/
+cat-angry: "MAD CAT !.wav" by temawas - http://www.freesound.org/people/temawas/sounds/133047/
+rooster: "Cock-a-doodle-doo" by cocoricosound - http://www.freesound.org/people/cocoricosound/sounds/208021/
+chickens: "hen and rooster" by signorvaso - http://www.freesound.org/people/signorvaso/sounds/171281/
+crow: "crow 1" by pepv - http://www.freesound.org/people/pepv/sounds/188287/
+cow: "Distressed Mother Cow and Calves.wav" by lolamadeus - http://www.freesound.org/people/lolamadeus/sounds/194899/
+sheep: "Sheep_in_field.aiff" by zwier - http://www.freesound.org/people/zwier/sounds/200329/
+glass-break: "009.wav" by gevaroy - http://www.freesound.org/people/gevaroy/sounds/173607/
+window-break: "Window breaking.MP3" by m1a2t3z4 - http://www.freesound.org/people/m1a2t3z4/sounds/112213/
+laugh-woman: "laugh5_woman.wav" by sagetyrtle - http://www.freesound.org/people/sagetyrtle/sounds/72695/
+laugh-man: "Male Laughter.wav" by Eneasz - http://www.freesound.org/people/Eneasz/sounds/119459/
+sneeze: "Mark sneezing.wav" by Electron John - http://www.freesound.org/people/Electron%20John/sounds/82538/
+cough: "Male sick cough" by tgfcoder - http://www.freesound.org/people/tgfcoder/sounds/146873/
+snore: "Snorking#05.aif" by scarfield - http://www.freesound.org/people/scarfield/sounds/52001/
+breath-scared: "Frightened Breathing.aiff" by nickrave - http://www.freesound.org/people/nickrave/sounds/112557/
+baby-cry: "babys crying.mp3" by winsx87 - http://www.freesound.org/people/winsx87/sounds/152007/
+applause: "Clapping, Medium Audience, slow to fast.wav" by issalcake - http://www.freesound.org/people/issalcake/sounds/115920/
+alarm-bell: "Clock.Windup.Bell.Antique.wav" by jessepash - http://www.freesound.org/people/jessepash/sounds/139958/
+alarm-beep: "Alarm Clock's alarm on.wav" by PlayPauseAndRewind - http://www.freesound.org/people/PlayPauseAndRewind/sounds/120526/
+car-horn: "honk2.mp3" by genel - http://www.freesound.org/people/genel/sounds/178402/
+siren: "police2.wav" by guitarguy1985 - http://www.freesound.org/people/guitarguy1985/sounds/70938/
+fireworks: "Fireworks July 3, 2012" by daveincamas - http://www.freesound.org/people/daveincamas/sounds/160563/
+water-drop: "Water drop" by Elfman-Rox - http://www.freesound.org/people/Elfman-Rox/sounds/156907/
+splash: "Water splash 2.wav" by Adam_N - http://www.freesound.org/people/Adam_N/sounds/164593/
+pour: "Pouring Water" by runirasmussen - http://www.freesound.org/people/runirasmussen/sounds/172377/
+can-open: "open_can.wav" by fuzzpapi - http://www.freesound.org/people/fuzzpapi/sounds/147343/
+sip: "drinking from a cup (sipping)" by scottc6115 - http://www.freesound.org/people/scottc6115/sounds/204202/
+swallow: "swallowing.wav" by freakinbehemoth - http://www.freesound.org/people/freakinbehemoth/sounds/243635/
+typing: "keyboarding2.wav" by keweldog - http://www.freesound.org/people/keweldog/sounds/181708/
+train-stop: "Train coming to a stop (recorded between two cars)" by avakas - http://www.freesound.org/people/avakas/sounds/197118/
+church-bell: "Bells inside Church.mp3" by melarancida - http://www.freesound.org/people/melarancida/sounds/48298/
+thunder: "Thunder.wav" by chrscrwfrd18 - http://www.freesound.org/people/chrscrwfrd18/sounds/156993/
+car-rev: "Renault 19 underhood acceleration" by lovretta - http://www.freesound.org/people/lovretta/sounds/141240/
+bed-rain: "rain.wav" by sagetyrtle - http://www.freesound.org/people/sagetyrtle/sounds/87781/
+bed-rain-heavy: "Heavy rain - some people 1" by jop9798 - http://www.freesound.org/people/jop9798/sounds/142005/
+bed-wind: "winter wind 01a.aiff" by klangfabrik - http://www.freesound.org/people/klangfabrik/sounds/117504/
+bed-birds: "binaural-birds-06-05-2013.flac" by dwareing - http://www.freesound.org/people/dwareing/sounds/187769/
+bed-crickets: "CricketFX.wav" by Mark_Ian - http://www.freesound.org/people/Mark_Ian/sounds/162786/
+bed-fire: "Burning Fire" by Vurca - http://www.freesound.org/people/Vurca/sounds/189212/
+bed-sea: "Waves in sea.wav" by Ryding - http://www.freesound.org/people/Ryding/sounds/125966/
+bed-forest: "general birdsong.wav" by keweldog - http://www.freesound.org/people/keweldog/sounds/223127/
+bed-truck: "Diesel Truck Idling Front.wav" by ibirdfilm - http://www.freesound.org/people/ibirdfilm/sounds/128160/
+bed-motor: "Motorbike Idling.wav" by lmbubec - http://www.freesound.org/people/lmbubec/sounds/119455/
+bed-train: "Train moving slowly (recorded between two cars)" by avakas - http://www.freesound.org/people/avakas/sounds/197121/
+bed-clock: "clock_tick_close.wav" by life_interconnected - http://www.freesound.org/people/life_interconnected/sounds/62849/
+
+SUPPLIED BY THE OWNER OF THIS SKILL (not part of the CC0 list; from the vidIQ sound library, whose own terms apply)
+thunder-long: nature-prairie-thunder-after-rain-13742
+door-knock-light: foley-light-knocking-on-a-door-7420
+footsteps-sand, step-sand-1 to 4: foley-sand-footsteps-0605

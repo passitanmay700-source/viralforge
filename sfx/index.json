@@ -1,0 +1,412 @@
+{
+"door-open": {
+"len": 1.17,
+"bed": false,
+"desc": "hinge squeak, a door opening"
+},
+"door-creak": {
+"len": 2.78,
+"bed": false,
+"desc": "slow old door"
+},
+"door-creak-long": {
+"len": 4.4,
+"bed": false,
+"desc": "long scary creak"
+},
+"door-knock": {
+"len": 1.4,
+"bed": false,
+"desc": "four polite knocks"
+},
+"door-knock-hard": {
+"len": 1.68,
+"bed": false,
+"desc": "five urgent knocks"
+},
+"door-bang": {
+"len": 1.7,
+"bed": false,
+"desc": "aggressive banging on a door"
+},
+"door-slam": {
+"len": 0.9,
+"bed": false,
+"desc": "one heavy hit, a door slammed shut"
+},
+"door-close": {
+"len": 1.3,
+"bed": false,
+"desc": "short squeak and a soft shut"
+},
+"step-wood-1": {
+"len": 0.34,
+"bed": false,
+"desc": "one step"
+},
+"step-wood-2": {
+"len": 0.34,
+"bed": false,
+"desc": "one step"
+},
+"step-wood-3": {
+"len": 0.34,
+"bed": false,
+"desc": "one step"
+},
+"step-wood-4": {
+"len": 0.34,
+"bed": false,
+"desc": "one step"
+},
+"step-stone-1": {
+"len": 0.26,
+"bed": false,
+"desc": "one step"
+},
+"step-stone-2": {
+"len": 0.26,
+"bed": false,
+"desc": "one step"
+},
+"step-stone-3": {
+"len": 0.26,
+"bed": false,
+"desc": "one step"
+},
+"step-stone-4": {
+"len": 0.26,
+"bed": false,
+"desc": "one step"
+},
+"step-grass-1": {
+"len": 0.3,
+"bed": false,
+"desc": "one step"
+},
+"step-grass-2": {
+"len": 0.3,
+"bed": false,
+"desc": "one step"
+},
+"step-grass-3": {
+"len": 0.3,
+"bed": false,
+"desc": "one step"
+},
+"step-grass-4": {
+"len": 0.3,
+"bed": false,
+"desc": "one step"
+},
+"step-snow-1": {
+"len": 0.32,
+"bed": false,
+"desc": "one step"
+},
+"step-snow-2": {
+"len": 0.32,
+"bed": false,
+"desc": "one step"
+},
+"step-snow-3": {
+"len": 0.32,
+"bed": false,
+"desc": "one step"
+},
+"step-snow-4": {
+"len": 0.32,
+"bed": false,
+"desc": "one step"
+},
+"footsteps-stairs": {
+"len": 3.8,
+"bed": false,
+"desc": "someone climbing squeaky wooden stairs"
+},
+"footsteps-gravel": {
+"len": 4.8,
+"bed": false,
+"desc": "walking on gravel"
+},
+"footsteps-leaves": {
+"len": 4.8,
+"bed": false,
+"desc": "walking through wet leaves"
+},
+"dog-bark": {
+"len": 1.1,
+"bed": false,
+"desc": "one bark"
+},
+"dog-barks": {
+"len": 4.47,
+"bed": false,
+"desc": "several barks"
+},
+"cat-meow": {
+"len": 1.06,
+"bed": false,
+"desc": "one meow"
+},
+"cat-meows": {
+"len": 3.21,
+"bed": false,
+"desc": "several meows"
+},
+"cat-angry": {
+"len": 5.0,
+"bed": false,
+"desc": "angry cat"
+},
+"rooster": {
+"len": 2.17,
+"bed": false,
+"desc": "cock-a-doodle-doo"
+},
+"chickens": {
+"len": 5.0,
+"bed": false,
+"desc": "hens clucking"
+},
+"crow": {
+"len": 3.7,
+"bed": false,
+"desc": "crow calling"
+},
+"cow": {
+"len": 3.99,
+"bed": false,
+"desc": "cow mooing"
+},
+"sheep": {
+"len": 5.0,
+"bed": false,
+"desc": "sheep bleating"
+},
+"glass-break": {
+"len": 2.47,
+"bed": false,
+"desc": "glass smashes"
+},
+"window-break": {
+"len": 4.61,
+"bed": false,
+"desc": "window shatters and falls"
+},
+"laugh-woman": {
+"len": 3.48,
+"bed": false,
+"desc": "woman laughing"
+},
+"laugh-man": {
+"len": 4.47,
+"bed": false,
+"desc": "man laughing"
+},
+"sneeze": {
+"len": 0.94,
+"bed": false,
+"desc": "one sneeze"
+},
+"cough": {
+"len": 1.32,
+"bed": false,
+"desc": "one cough"
+},
+"snore": {
+"len": 5.0,
+"bed": false,
+"desc": "snoring"
+},
+"breath-scared": {
+"len": 5.0,
+"bed": false,
+"desc": "frightened breathing"
+},
+"baby-cry": {
+"len": 4.65,
+"bed": false,
+"desc": "baby crying"
+},
+"applause": {
+"len": 4.86,
+"bed": false,
+"desc": "an audience claps"
+},
+"alarm-bell": {
+"len": 2.63,
+"bed": false,
+"desc": "old wind-up alarm clock"
+},
+"alarm-beep": {
+"len": 4.95,
+"bed": false,
+"desc": "digital alarm clock"
+},
+"car-horn": {
+"len": 2.0,
+"bed": false,
+"desc": "two honks"
+},
+"siren": {
+"len": 3.22,
+"bed": false,
+"desc": "police siren"
+},
+"fireworks": {
+"len": 5.0,
+"bed": false,
+"desc": "fireworks"
+},
+"water-drop": {
+"len": 2.05,
+"bed": false,
+"desc": "single drops"
+},
+"splash": {
+"len": 1.08,
+"bed": false,
+"desc": "small splash"
+},
+"pour": {
+"len": 3.43,
+"bed": false,
+"desc": "pouring a drink"
+},
+"can-open": {
+"len": 0.85,
+"bed": false,
+"desc": "opening a can"
+},
+"sip": {
+"len": 2.97,
+"bed": false,
+"desc": "sipping from a cup"
+},
+"swallow": {
+"len": 2.12,
+"bed": false,
+"desc": "a gulp"
+},
+"typing": {
+"len": 5.0,
+"bed": false,
+"desc": "computer keyboard"
+},
+"train-stop": {
+"len": 5.0,
+"bed": false,
+"desc": "train coming to a stop"
+},
+"church-bell": {
+"len": 5.0,
+"bed": false,
+"desc": "church bells"
+},
+"thunder": {
+"len": 4.65,
+"bed": false,
+"desc": "thunder clap and roll"
+},
+"car-rev": {
+"len": 4.8,
+"bed": false,
+"desc": "engine revving"
+},
+"bed-rain": {
+"len": 4.2,
+"bed": true,
+"desc": "rain"
+},
+"bed-rain-heavy": {
+"len": 4.2,
+"bed": true,
+"desc": "heavy rain"
+},
+"bed-wind": {
+"len": 4.2,
+"bed": true,
+"desc": "winter wind"
+},
+"bed-birds": {
+"len": 4.2,
+"bed": true,
+"desc": "morning birds"
+},
+"bed-crickets": {
+"len": 4.2,
+"bed": true,
+"desc": "night crickets"
+},
+"bed-fire": {
+"len": 4.2,
+"bed": true,
+"desc": "burning fire"
+},
+"bed-sea": {
+"len": 4.2,
+"bed": true,
+"desc": "sea waves"
+},
+"bed-forest": {
+"len": 4.2,
+"bed": true,
+"desc": "birdsong"
+},
+"bed-truck": {
+"len": 4.2,
+"bed": true,
+"desc": "diesel engine idling"
+},
+"bed-motor": {
+"len": 4.2,
+"bed": true,
+"desc": "motorbike idling"
+},
+"bed-train": {
+"len": 4.2,
+"bed": true,
+"desc": "inside a slow train"
+},
+"bed-clock": {
+"len": 4.04,
+"bed": true,
+"desc": "clock ticking, one tick a second"
+},
+"thunder-long": {
+"len": 9.0,
+"bed": false,
+"desc": "long rolling thunder after rain"
+},
+"door-knock-light": {
+"len": 1.93,
+"bed": false,
+"desc": "eight light knocks"
+},
+"footsteps-sand": {
+"len": 2.67,
+"bed": false,
+"desc": "walking on sand"
+},
+"step-sand-1": {
+"len": 0.28,
+"bed": false,
+"desc": "one step"
+},
+"step-sand-2": {
+"len": 0.28,
+"bed": false,
+"desc": "one step"
+},
+"step-sand-3": {
+"len": 0.28,
+"bed": false,
+"desc": "one step"
+},
+"step-sand-4": {
+"len": 0.28,
+"bed": false,
+"desc": "one step"
+}
+}
