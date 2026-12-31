@@ -18,7 +18,8 @@ gets copyright strikes and gets channels rejected from monetization.
 >   AdSense approval, and a policy review. Low-effort mass AI content can be
 >   rejected as “reused content” — improve scripts/prompts and add real value.
 > - **Upload quota:** the free YouTube API allows 10,000 units/day; one upload
->   costs ~1,600 units, so ~6 uploads/day max. This app does 2/day (1 Short + 1 long).
+>   costs ~1,600 units, so ~6 uploads/day max. Default here: **4 Shorts + 2 Long = 6/day**
+  (change with GitHub Variables `SHORTS_PER_DAY` / `LONGS_PER_DAY`).
 > - Uploads start **private**. Review in YouTube Studio, then flip to public
 >   yourself (or set `UPLOAD_PRIVACY=public` later).
 
