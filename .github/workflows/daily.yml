@@ -1,10 +1,10 @@
 name: ViralForge Daily (cloud, no PC needed)
 
 on:
-  schedule:
-    # 03:30 UTC = ~11:30pm US Eastern / ~8:30pm US Pacific (previous evening) - US prime time.
-    # Edit cron if you want a different time/outputs per day.
-    - cron: "30 3 * * *"
+  # NOTE: daily scheduling moved to daily-matrix.yml (parallel jobs). The main
+  # workflow is manual-dispatch only now, to avoid double daily uploads/quota.
+  # schedule:
+  #   - cron: "30 3 * * *"
   workflow_dispatch:
     inputs:
       privacy:
