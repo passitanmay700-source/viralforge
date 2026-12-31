@@ -92,7 +92,8 @@ def _scored_pool():
     # Default: ENTERTAINMENT channel — all good viral genres, entertainment-first
     default_queries = ("viral entertainment videos,bollywood entertainment news,funny viral moments,"
                        "comedy viral videos,celebrity entertainment news,viral music dance videos,"
-                       "movie trailer film news,web series trending shows,sports highlights cricket football,"
+                       "movie trailer film news,web series trending shows,animated series film news,"
+                       "fantasy adventure story series,sports highlights cricket football,"
                        "gaming esports highlights,viral food street food,animal videos viral,"
                        "motivational stories,amazing facts today,space discovery science news,HardToonz,"
                        "trending entertainment stories")

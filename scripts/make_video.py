@@ -172,7 +172,7 @@ def llm_script(topic: dict, fmt: str = "shorts", topics: list[dict] | None = Non
         prompt = (
             "Write a 3-5 minute horizontal-video narration script for a United States audience in clear American English "
             "(about 650-750 words, plain text only, no markdown, no stage directions) covering these trending stories "
-            "in order, one short segment per story, as a engaging daily roundup. Start with a strong hook. "
+            "in order, one short segment per story, as an engaging entertainment show. Start with a strong hook. "
             "Near the middle, add one open-loop line that makes viewers keep watching, without inventing facts. "
             "Add only facts supported by the headlines/summaries - do not invent numbers, quotes, or causes. "
             "End with a neutral closing line inviting viewers to follow for tomorrow's roundup. Keep sentences short.\n\n"
@@ -346,14 +346,14 @@ def _best_hook_line(title: str) -> str:
 def template_script(topic: dict, fmt: str = "shorts", topics: list[dict] | None = None) -> str:
     if fmt == "long":
         items = topics or [topic]
-        lines = ["Welcome to today's viral roundup. Here are the stories everyone is talking about right now."]
+        lines = ["Welcome back! Here are today's most viral entertainment stories everyone is talking about."]
         per_topic = 6 if len(items) > 1 else 12
         for i, t in enumerate(items, 1):
             lines.append(f"Story {i}. {_punct(_clean_title(t))}")
             lines.extend(_punct(s) for s in topic_fact_sentences(t, limit=per_topic))
             if i == 2 and len(items) > 3:  # open loop before the remaining stories
                 lines.append("And the most surprising story is still coming up.")
-        lines.append("That is today's roundup. Follow for tomorrow's top viral stories.")
+        lines.append("That's all for today. Follow for tomorrow's wildest entertainment stories.")
         return " ".join(lines)
     # Shorts: scored hook (ideas adapted from Jakeschincariol/youtube-agent-skill, MIT):
     # confirm the title fast, one open question, specific beats big. Best scorer wins.
@@ -379,6 +379,10 @@ def _best_title(title: str) -> str:
     best, best_score = title, -1e18
     for c in dict.fromkeys(candidates):
         s = _hook_score(c) - 8 * len(lint_title_thumb(c))
+        head = title[:20].lower()
+        pos = c.lower().find(head) if head else 0
+        if pos > 20:  # mobile feeds show ~40 chars — subject must survive there
+            s -= 10
         if s > best_score:
             best, best_score = c, s
     return best
@@ -396,9 +400,7 @@ def _truncate_title(title: str, limit: int) -> str:
 def make_title(topic: dict, fmt: str = "shorts", topics: list[dict] | None = None) -> str:
     title = _best_title(_clean_title(topic))
     if fmt == "long":
-        if topics and len(topics) > 1:
-            cand = f"Today's Viral Roundup: {title} + {len(topics) - 1} more"
-            title = cand if len(cand) <= 70 else title  # front-load: YouTube truncates ~70 chars on mobile
+        # No "roundup" branding — clean subject-first entertainment title (audit fix)
         return _truncate_title(title, 67) if len(title) > 70 else title
     if len(title) > 82:
         title = _truncate_title(title, 79)
