@@ -61,6 +61,9 @@ def upload(meta: dict, privacy: str | None = None) -> str:
         "status": {
             "privacyStatus": privacy,
             "selfDeclaredMadeForKids": False,
+            # AI disclosure: required for realistic synthetic media (photo slides);
+            # clearly fictional animation (cartoon/stickman/roblox) does not need it.
+            "containsSyntheticMedia": bool(meta.get("uses_real_photos")),
         },
     }
     media = MediaFileUpload(video_path, chunksize=8 * 1024 * 1024, resumable=True, mimetype="video/mp4")

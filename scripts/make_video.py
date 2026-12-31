@@ -873,6 +873,7 @@ def make_video(topic: dict, fmt: str = "shorts", topics: list[dict] | None = Non
     meta = {
         "format": fmt,
         "style": style,
+        "uses_real_photos": style == "slides",
         "voice": voice,
         "title": make_title(topic, fmt, topics),
         "description": make_description(topic, script, fmt, topics, image_sources=image_sources, chapters=chapters),

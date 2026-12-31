@@ -27,7 +27,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from make_video import make_video, topic_fact_sentences  # noqa: E402
-from trend_scan import pick_story_topic, pick_topic, pick_town_topic  # noqa: E402
+from trend_scan import pick_story_topic, pick_topic, pick_town_topic, pick_underdog_topic  # noqa: E402
 from upload_youtube import upload  # noqa: E402
 
 
@@ -60,28 +60,42 @@ def main() -> int:
     uploaded: list[dict] = []
     failures: list[dict] = []
 
+    # Mix cycle (position = video index + matrix seed offset). Two "stickman"
+    # slots carry the emotional underdog stories and are rendered with the
+    # cinematic Roblox look inside make_video (see render_style below).
+    mix_cycle = ["cartoon", "stickman", "roblox", "stickman"]
     for idx, fmt in enumerate(plan, 1):
         label = f"{fmt} {idx}"
-        eff_style = ["cartoon", "stickman", "roblox"][((idx - 1) + args.seed_offset) % 3] if args.style == "mix" else args.style
+        eff_style = mix_cycle[((idx - 1) + args.seed_offset) % len(mix_cycle)] if args.style == "mix" else args.style
+        render_style = eff_style
         print(f"[{label}] style={eff_style}")
         try:
             if fmt == "long":
                 # ONE main storyline per Long (hero/topic -> escalation -> twist), not a roundup
                 if eff_style == "roblox":
                     topic = pick_town_topic(seed_offset=args.seed_offset)
-                elif eff_style in ("stickman", "cartoon"):
+                elif eff_style == "stickman":
+                    # Original story Long in the cinematic blocky look
+                    topic = pick_story_topic(seed_offset=args.seed_offset)
+                    render_style = "roblox"
+                elif eff_style == "cartoon":
                     # Original story Longs too (monetization-safe: invented narrative, not news reading)
                     topic = pick_story_topic(seed_offset=args.seed_offset)
                 else:
                     topic = pick_topic(seed_offset=args.seed_offset)
                 topics = [topic]
                 print(f"TOPIC[{label}]: main story - {topic['title']}")
-                meta = make_video(topic, fmt="long", topics=topics, style=eff_style)
+                meta = make_video(topic, fmt="long", topics=topics, style=render_style)
             else:
                 if eff_style == "roblox":
                     # "In This Town" episode: one world-rule story, Green Hat Kid narrator
                     topic = pick_town_topic(seed_offset=args.seed_offset + idx - 1)
-                elif eff_style in ("stickman", "cartoon"):
+                elif eff_style == "stickman":
+                    # Emotional underdog story Shorts (original premises, proven emotional format),
+                    # rendered in the cinematic anime-blocky style (viral reference look).
+                    topic = pick_underdog_topic(seed_offset=args.seed_offset + idx - 1)
+                    render_style = "roblox"
+                elif eff_style == "cartoon":
                     # Original first-person dramatic story per Short (monetization-safe:
                     # invented narrative, not a reading of news text)
                     topic = pick_story_topic(seed_offset=args.seed_offset + idx - 1)
@@ -96,7 +110,7 @@ def main() -> int:
                             print(f"[{label}] topic facts too thin, re-picking ({tries}/5)...")
                             topic = pick_topic(seed_offset=args.seed_offset + tries)
                 print(f"TOPIC[{label}]: {topic['title']}")
-                meta = make_video(topic, fmt="shorts", style=eff_style)
+                meta = make_video(topic, fmt="shorts", style=render_style)
             print(f"[{label}] VIDEO: {meta['video_path']}")
             print(f"[{label}] TITLE: {meta['title']}")
             print(f"[{label}] WORDS: {meta['script_words']}")
