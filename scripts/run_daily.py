@@ -35,8 +35,8 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--format", choices=["shorts", "long", "both"], default="both",
                     help="which video format(s) to make (default: both)")
-    ap.add_argument("--style", choices=["cartoon", "slides"], default="cartoon",
-                    help="cartoon = 2D cartoon engine (default); slides = photo+zoom slides")
+    ap.add_argument("--style", choices=["cartoon", "slides", "stickman", "roblox", "mix"], default="mix",
+                    help="cartoon/stickman/roblox/slides for all; mix = rotate styles per video (default)")
     ap.add_argument("--shorts-count", type=int, default=4, help="Shorts to make (default 4)")
     ap.add_argument("--longs-count", type=int, default=2, help="Long videos to make (default 2)")
     ap.add_argument("--seed-offset", type=int, default=0,
@@ -67,6 +67,8 @@ def main() -> int:
 
     for idx, fmt in enumerate(plan, 1):
         label = f"{fmt} {idx}"
+        eff_style = ["cartoon", "stickman", "roblox"][((idx - 1) + args.seed_offset) % 3] if args.style == "mix" else args.style
+        print(f"[{label}] style={eff_style}")
         try:
             if fmt == "long":
                 topics = pick_topics(5, seed_offset=args.seed_offset)
@@ -80,7 +82,7 @@ def main() -> int:
                     print(f"[{label}] estimated sourced words: {est}")
                 topic = topics[0]
                 print(f"TOPIC[{label}]: roundup of {len(topics)} - first: {topic['title']}")
-                meta = make_video(topic, fmt="long", topics=topics, style=args.style)
+                meta = make_video(topic, fmt="long", topics=topics, style=eff_style)
             else:
                 topic = pick_topic(seed_offset=args.seed_offset)
                 if not os.getenv("LLM_API_KEY"):
@@ -92,7 +94,7 @@ def main() -> int:
                         print(f"[{label}] topic facts too thin, re-picking ({tries}/5)...")
                         topic = pick_topic(seed_offset=args.seed_offset + tries)
                 print(f"TOPIC[{label}]: {topic['title']}")
-                meta = make_video(topic, fmt="shorts", style=args.style)
+                meta = make_video(topic, fmt="shorts", style=eff_style)
             print(f"[{label}] VIDEO: {meta['video_path']}")
             print(f"[{label}] TITLE: {meta['title']}")
             print(f"[{label}] WORDS: {meta['script_words']}")
