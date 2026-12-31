@@ -94,6 +94,7 @@ jobs:
           TTS_VOICE: ${{ vars.TTS_VOICE }}
           ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
           ELEVENLABS_VOICE_ID: ${{ vars.ELEVENLABS_VOICE_ID }}
+          ELEVENLABS_FORMATS: ${{ vars.ELEVENLABS_FORMATS || 'shorts' }}
         run: |
           FORMAT="${{ inputs.format || vars.VIDEO_FORMAT || 'both' }}"
           STYLE="${{ inputs.style || vars.VIDEO_STYLE || 'mix' }}"
