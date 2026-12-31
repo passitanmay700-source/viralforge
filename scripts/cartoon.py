@@ -261,10 +261,15 @@ def render_cartoon_video(script: str, title: str, fmt: str, voice: str) -> Path:
     if r.returncode != 0:
         raise RuntimeError("cartoon storyboard check failed:\n" + (r.stdout or "")[-2000:])
     # Full render (shot-by-shot; finished shots are cached inside the project,
-    # so a retry resumes instead of restarting). Try 2 workers first (faster),
-    # fall back to 1 worker (proven path) if the parallel render fails.
+    # so a retry resumes instead of restarting). Workers scale with the work:
+    # one per shot up to 6 first (runner has 4 cores — more would thrash/crash),
+    # then fall back to 3, then 1 worker (proven path) if rendering fails.
     log_path = proj / "render.log"
-    for workers in (2, 1):
+    worker_tries: list[int] = []
+    for w in (min(len(plan), 6), 3, 1):
+        if w >= 1 and w not in worker_tries:
+            worker_tries.append(w)
+    for workers in worker_tries:
         with open(log_path, "ab") as logf:
             r = subprocess.run([py, str(STUDIO / "scripts" / "render.py"), str(proj),
                                 "--minutes", "55", "--workers", str(workers)],
@@ -274,6 +279,6 @@ def render_cartoon_video(script: str, title: str, fmt: str, voice: str) -> Path:
             _ensure_thumbnail(proj)
             _write_captions(proj, final)
             return final  # accept even if render.py's final ffprobe verify failed (e.g. no ffprobe locally)
-        print(f"[cartoon] render with {workers} worker(s) failed (exit {r.returncode}); retrying with 1 worker")
+        print(f"[cartoon] render with {workers} worker(s) failed (exit {r.returncode}); retrying with fewer workers")
     tail = log_path.read_text(encoding="utf-8", errors="ignore")[-2500:] if log_path.exists() else ""
     raise RuntimeError(f"cartoon render failed after retries\n----- render.log tail -----\n{tail}")
