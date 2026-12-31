@@ -168,6 +168,143 @@ def draw_roblox(img: Image.Image, cx: float, ground_y: float, h: float, pose: di
         d.arc([hx - s * 0.20, hy + s * 0.02, hx + s * 0.20, hy + s * 0.26], 20, 160, fill=ink + (255,), width=max(2, int(h * 0.006)))
 
 
+def draw_roblox_v2(img: Image.Image, cx: float, ground_y: float, h: float, pose: dict,
+                   face: str = "smug", outfit: str = "suit") -> None:
+    """Detailed blocky character (Roblox-cinematic inspired, all drawn shapes):
+    textured hair, smug/shock expressions, suit with shirt+tie or classic casual."""
+    if outfit == "greenhat":
+        _draw_greenhat(img, cx, ground_y, h, pose, face="happy" if face == "smug" else face)
+        return
+    if outfit != "suit":
+        draw_roblox(img, cx, ground_y, h, pose, face="happy" if face == "smug" else face)
+        return
+    d = ImageDraw.Draw(img, "RGBA")
+    ink = (22, 20, 28)
+    skin, skin_d, hair_c = (240, 200, 160), (214, 172, 128), (38, 34, 40)
+    suit, suit_d = (52, 54, 64), (34, 36, 44)
+    j = _joints(cx, ground_y, h, pose)
+    air = max(0.0, -pose.get("bounce", 0.0) * h / max(h * 0.16, 1))
+    sw = h * (0.34 - 0.10 * min(1.0, air))
+    d.ellipse([cx - sw / 2, ground_y + h * 0.01, cx + sw / 2, ground_y + h * 0.045], fill=(0, 0, 0, 70))
+    # legs: dark trousers
+    for name in ("R", "L"):
+        _thick(d, j["hip"], j[f"knee{name}"], 0.085 * h, suit_d if name == "R" else suit)
+        _thick(d, j[f"knee{name}"], j[f"foot{name}"], 0.075 * h, suit_d if name == "R" else suit)
+    # torso: suit trapezoid hip->neck with side shading
+    hip_l = (j["hip"][0] - 0.085 * h, j["hip"][1])
+    hip_r = (j["hip"][0] + 0.085 * h, j["hip"][1])
+    neck_l = (j["neck"][0] - 0.075 * h, j["neck"][1])
+    neck_r = (j["neck"][0] + 0.075 * h, j["neck"][1])
+    d.polygon([hip_l, hip_r, neck_r, neck_l], fill=suit + (255,))
+    d.polygon([hip_r, neck_r, (j["neck"][0] + 0.02 * h, j["neck"][1]), (j["hip"][0] + 0.02 * h, j["hip"][1])], fill=suit_d + (255,))
+    # shirt triangle + tie
+    cx_t = (neck_l[0] + neck_r[0]) / 2
+    d.polygon([(cx_t - 0.045 * h, neck_l[1]), (cx_t + 0.045 * h, neck_r[1]), (cx_t, j["hip"][1] - 0.06 * h)], fill=(248, 248, 250, 255))
+    tie_top = neck_l[1] + 0.03 * h
+    d.polygon([(cx_t - 0.022 * h, tie_top), (cx_t + 0.022 * h, tie_top), (cx_t + 0.014 * h, tie_top + 0.07 * h), (cx_t, tie_top + 0.16 * h), (cx_t - 0.014 * h, tie_top + 0.07 * h)], fill=(200, 30, 45, 255))
+    # arms: suit sleeves + skin hands
+    for name in ("L", "R"):
+        col = suit_d if name == "L" else suit
+        _thick(d, j["neck"], j[f"elbow{name}"], 0.07 * h, col)
+        _thick(d, j[f"elbow{name}"], j[f"hand{name}"], 0.065 * h, col)
+        hx2, hy2 = j[f"hand{name}"]
+        d.ellipse([hx2 - 0.035 * h, hy2 - 0.035 * h, hx2 + 0.035 * h, hy2 + 0.035 * h], fill=skin + (255,))
+    # head cube: front skin, side shadow, hair top+side with scalloped hairline
+    s = 0.21 * h
+    hx, hy = j["head"]
+    ox, oy = s * 0.34, -s * 0.34
+    d.polygon([(hx - s / 2, hy - s / 2), (hx - s / 2 + ox, hy - s / 2 + oy),
+               (hx + s / 2 + ox, hy - s / 2 + oy), (hx + s / 2, hy - s / 2)], fill=(58, 52, 62, 255))  # hair top
+    d.polygon([(hx + s / 2, hy - s / 2), (hx + s / 2 + ox, hy - s / 2 + oy),
+               (hx + s / 2 + ox, hy + s / 2 + oy), (hx + s / 2, hy + s / 2)], fill=skin_d + (255,))  # side face
+    d.rectangle([hx - s / 2, hy - s / 2, hx + s / 2, hy + s / 2], fill=skin + (255,))
+    # hair: top band + scalloped bumps along hairline + side strip
+    d.rectangle([hx - s / 2, hy - s / 2, hx + s / 2, hy - s * 0.18], fill=hair_c + (255,))
+    for k in range(7):
+        bx = hx - s / 2 + (k + 0.5) * (s / 7)
+        rr2 = s * 0.085
+        d.ellipse([bx - rr2, hy - s * 0.18 - rr2, bx + rr2, hy - s * 0.18 + rr2], fill=hair_c + (255,))
+    d.rectangle([hx + s / 2 - s * 0.10, hy - s / 2, hx + s / 2, hy + s * 0.05], fill=hair_c + (255,))
+    d.rectangle([hx - s / 2, hy - s / 2, hx + s / 2, hy + s / 2], outline=ink + (255,), width=max(2, int(h * 0.006)))
+    # face: angled brows + half-lid eyes (smug) / shock / smile
+    face_dir = pose.get("face_dir", 1)
+    ex1 = hx + face_dir * s * 0.10
+    ex2 = hx + face_dir * s * 0.34
+    if face == "shock":
+        for ex in (ex1, ex2):
+            d.ellipse([ex - s * 0.055, hy - s * 0.10, ex + s * 0.055, hy + s * 0.01], fill=ink + (255,))
+        d.ellipse([hx - s * 0.07, hy + s * 0.16, hx + s * 0.07, hy + s * 0.34], outline=ink + (255,), width=max(2, int(h * 0.005)))
+    elif face == "sad":
+        for ex in (ex1, ex2):
+            d.ellipse([ex - s * 0.05, hy - s * 0.08, ex + s * 0.05, hy + s * 0.03], fill=ink + (255,))
+        d.arc([hx - s * 0.20, hy + s * 0.12, hx + s * 0.20, hy + s * 0.36], 200, 340, fill=ink + (255,), width=max(2, int(h * 0.005)))
+    else:  # smug default: angled brows + half-lidded eyes + asymmetric smile
+        for ex, sgn in ((ex1, -1), (ex2, 1)):
+            d.line([ex - s * 0.09, hy - s * 0.20 + sgn * s * 0.02, ex + s * 0.09, hy - s * 0.13 - sgn * s * 0.02], fill=ink + (255,), width=max(2, int(h * 0.007)))
+            d.ellipse([ex - s * 0.05, hy - s * 0.07, ex + s * 0.05, hy + s * 0.03], fill=ink + (255,))
+            d.line([ex - s * 0.07, hy - s * 0.07, ex + s * 0.07, hy - s * 0.07], fill=skin_d + (255,), width=max(2, int(h * 0.008)))
+        d.arc([hx - s * 0.22, hy + s * 0.08, hx + s * 0.26, hy + s * 0.34], 15, 150, fill=ink + (255,), width=max(2, int(h * 0.005)))
+
+
+def _draw_greenhat(img: Image.Image, cx: float, ground_y: float, h: float, pose: dict, face: str = "smile") -> None:
+    """Green Hat Kid: lime alien beanie (antenna + three eyes), lime tee, black pants, peach-yellow skin."""
+    d = ImageDraw.Draw(img, "RGBA")
+    ink = (22, 20, 28)
+    skin, skin_d = (240, 200, 160), (214, 172, 128)
+    lime, lime_d = (140, 220, 70), (105, 185, 50)
+    j = _joints(cx, ground_y, h, pose)
+    air = max(0.0, -pose.get("bounce", 0.0) * h / max(h * 0.16, 1))
+    sw = h * (0.34 - 0.10 * min(1.0, air))
+    d.ellipse([cx - sw / 2, ground_y + h * 0.01, cx + sw / 2, ground_y + h * 0.045], fill=(0, 0, 0, 70))
+    for name in ("R", "L"):  # black pants
+        _thick(d, j["hip"], j[f"knee{name}"], 0.085 * h, (30, 30, 38) if name == "R" else (45, 45, 58))
+        _thick(d, j[f"knee{name}"], j[f"foot{name}"], 0.075 * h, (30, 30, 38) if name == "R" else (45, 45, 58))
+    _thick(d, j["hip"], j["neck"], 0.17 * h, lime)  # lime tee torso
+    for name in ("L", "R"):  # yellow arms (classic blocky)
+        col = (215, 172, 40) if name == "L" else (245, 205, 60)
+        _thick(d, j["neck"], j[f"elbow{name}"], 0.07 * h, col)
+        _thick(d, j[f"elbow{name}"], j[f"hand{name}"], 0.065 * h, col)
+    s = 0.21 * h
+    hx, hy = j["head"]
+    ox, oy = s * 0.34, -s * 0.34
+    d.polygon([(hx - s / 2, hy - s / 2), (hx - s / 2 + ox, hy - s / 2 + oy),
+               (hx + s / 2 + ox, hy - s / 2 + oy), (hx + s / 2, hy - s / 2)], fill=lime_d + (255,))  # beanie top
+    d.polygon([(hx + s / 2, hy - s / 2), (hx + s / 2 + ox, hy - s / 2 + oy),
+               (hx + s / 2 + ox, hy + s / 2 + oy), (hx + s / 2, hy + s / 2)], fill=skin_d + (255,))  # side face
+    d.rectangle([hx - s / 2, hy - s / 2, hx + s / 2, hy + s / 2], fill=skin + (255,))
+    # beanie band with scalloped lower edge + antenna + three eyes on the band
+    d.rectangle([hx - s / 2, hy - s / 2, hx + s / 2, hy - s * 0.16], fill=lime + (255,))
+    for k in range(6):
+        bx = hx - s / 2 + (k + 0.5) * (s / 6)
+        rr2 = s * 0.09
+        d.ellipse([bx - rr2, hy - s * 0.16 - rr2, bx + rr2, hy - s * 0.16 + rr2], fill=lime + (255,))
+    ax = hx + ox * 0.3
+    ay = hy - s / 2 + oy
+    d.line([(ax, ay), (ax + s * 0.10, ay - s * 0.34)], fill=ink + (255,), width=max(2, int(h * 0.008)))
+    d.ellipse([ax + s * 0.10 - s * 0.09, ay - s * 0.34 - s * 0.09, ax + s * 0.10 + s * 0.09, ay - s * 0.34 + s * 0.09], fill=lime + (255,), outline=ink + (255,), width=max(2, int(h * 0.006)))
+    for k in range(3):  # three alien eyes on the beanie band
+        ex = hx + (k - 1) * s * 0.24
+        ey = hy - s * 0.38
+        d.ellipse([ex - s * 0.07, ey - s * 0.07, ex + s * 0.07, ey + s * 0.07], fill=(255, 255, 255, 255), outline=ink + (255,), width=max(1, int(h * 0.004)))
+        d.ellipse([ex - s * 0.03, ey - s * 0.03, ex + s * 0.03, ey + s * 0.03], fill=ink + (255,))
+    d.rectangle([hx - s / 2, hy - s / 2, hx + s / 2, hy + s / 2], outline=ink + (255,), width=max(2, int(h * 0.006)))
+    face_dir = pose.get("face_dir", 1)
+    ex1 = hx + face_dir * s * 0.10
+    ex2 = hx + face_dir * s * 0.34
+    if face == "shock":
+        for ex in (ex1, ex2):
+            d.ellipse([ex - s * 0.055, hy - s * 0.06, ex + s * 0.055, hy + s * 0.04], fill=ink + (255,))
+        d.ellipse([hx - s * 0.07, hy + s * 0.14, hx + s * 0.07, hy + s * 0.32], outline=ink + (255,), width=max(2, int(h * 0.005)))
+    elif face == "sad":
+        for ex in (ex1, ex2):
+            d.ellipse([ex - s * 0.05, hy - s * 0.06, ex + s * 0.05, hy + s * 0.05], fill=ink + (255,))
+        d.arc([hx - s * 0.20, hy + s * 0.14, hx + s * 0.20, hy + s * 0.38], 200, 340, fill=ink + (255,), width=max(2, int(h * 0.005)))
+    else:
+        for ex in (ex1, ex2):
+            d.ellipse([ex - s * 0.05, hy - s * 0.06, ex + s * 0.05, hy + s * 0.04], fill=ink + (255,))
+        d.arc([hx - s * 0.20, hy + s * 0.04, hx + s * 0.20, hy + s * 0.30], 20, 160, fill=ink + (255,), width=max(2, int(h * 0.005)))
+
+
 def _load_bg(name: str, W: int, H: int) -> Image.Image:
     # Prefer real 3D engine backgrounds (output/bg3d[_9x16|_16x9]/{set}.jpg), then painted assets, then gradient.
     safe = name.replace(".", "_")
@@ -220,7 +357,10 @@ def render_frames(scenes: list[dict], out_dir: Path, size=(540, 960), fps: int =
             cx = W * (x0f + (x1f - x0f) * (f / max(1, n - 1)))
             pose = _pose_at(sc["action"], lt + si * 7.0)
             if sc.get("style") == "roblox":
-                draw_roblox(frame, cx, gy, h, pose, face=sc.get("face", "smile"))
+                if sc.get("framing") == "closeup":
+                    draw_roblox_v2(frame, cx, gy + h * 0.30, h * 1.55, pose, face=sc.get("face", "smug"), outfit=sc.get("outfit", "suit"))
+                else:
+                    draw_roblox_v2(frame, cx, gy, h, pose, face=sc.get("face", "smug"), outfit=sc.get("outfit", "casual"))
             else:
                 draw_stickman(frame, cx, gy, h, pose, face=sc.get("face", "smile"))
             pth = out_dir / f"f{idx:05d}.png"
@@ -264,13 +404,13 @@ def _face_for(text: str) -> str:
     return "happy"
 
 
-def render_stickman_video(script: str, title: str, fmt: str, voice: str, kind: str, workdir: Path) -> Path:
+def render_stickman_video(script: str, title: str, fmt: str, voice: str, kind: str, workdir: Path, town: bool = False) -> Path:
     """Render a stickman/roblox video with narration voice + burned captions (best-effort)."""
     from make_video import find_tool, probe_duration, sentences, tts_save
 
     workdir.mkdir(parents=True, exist_ok=True)
     audio = workdir / "voice.mp3"
-    tts_save(script, voice, audio)
+    tts_save(script, voice, audio, fmt=fmt)
     duration = probe_duration(audio, script)
     W, H = (1080, 1920) if fmt == "shorts" else (1920, 1080)
     sents = sentences(script) or [script]
@@ -278,15 +418,21 @@ def render_stickman_video(script: str, title: str, fmt: str, voice: str, kind: s
     total_w = sum(weights) or 1
     sets = ["yard", "road", "room.classroom", "forest", "street", "meadow", "room.kitchen", "room.bedroom"]
     scenes = []
+    town_actions = ["point", "walk", "idle", "point", "run", "jump", "dance"]
     for i, s in enumerate(sents):
-        scenes.append({
-            "action": _action_for(s, i),
+        scene = {
+            "action": town_actions[i % len(town_actions)] if town else _action_for(s, i),
             "seconds": max(1.4, duration * weights[i] / total_w),
             "bg": sets[i % len(sets)],
             "face": _face_for(s),
             "style": kind,
             "move": (0.38, 0.62) if i % 2 else (0.62, 0.38),
-        })
+        }
+        if town:
+            scene["outfit"] = "greenhat"
+            if i == 0:
+                scene["framing"] = "closeup"
+        scenes.append(scene)
     frames = render_frames(scenes, workdir / "frames", size=(W, H))
     silent = encode(frames, workdir / "silent.mp4")
     # captions SRT from proportional sentence timings (burned in below when possible)
@@ -339,7 +485,8 @@ def render_stickman_video(script: str, title: str, fmt: str, voice: str, kind: s
             break
     done = False
     if bed_path is not None:
-        fc = (f"[0:v]subtitles=captions.srt:force_style='{style}'[v];"
+        vpart = f"[0:v]subtitles=captions.srt:force_style='{style}'[v];" if not town else "[0:v]null[v];"
+        fc = (vpart +
               f"[2:a]volume=0.12,atrim=0:{duration:.2f},asetpts=PTS-STARTPTS[bed];"
               f"[1:a][bed]amix=inputs=2:normalize=0[a]")
         r = subprocess.run([ff, "-y", "-i", str(silent), "-i", str(audio),
@@ -349,7 +496,7 @@ def render_stickman_video(script: str, title: str, fmt: str, voice: str, kind: s
                             "-c:a", "aac", "-shortest", str(final)],
                            cwd=str(workdir), timeout=1200, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         done = r.returncode == 0 and final.exists()
-    if not done:
+    if not done and not town:
         r = subprocess.run([ff, "-y", "-i", str(silent), "-i", str(audio),
                             "-vf", f"subtitles=captions.srt:force_style='{style}'",
                             "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-shortest", str(final)],

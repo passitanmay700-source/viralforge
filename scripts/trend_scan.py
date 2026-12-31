@@ -202,6 +202,125 @@ def pick_story_topic(seed_offset: int = 0) -> dict:
     }
 
 
+# "In This Town" format: one visible world rule per episode, kid narrator, twist ending.
+# All rules below are original multi-sentence story beats (hook/world/different/conflict/climax/twist).
+_TOWN_RULES = [
+    ("every time you tell a lie, your shadow grows teeth and bites your heel",
+     "The mayor's shadow chewed his shoe in the middle of a speech.",
+     "Kids at school kept their shadows tied to chairs with ribbons.",
+     "But me? My shadow was the only one that learned to bark back.",
+     "Everyone laughed at me until my shadow escaped the ribbon.",
+     "I apologized to everyone I lied to, and my shadow shrank back to normal.",
+     "In this town, the truth was never far behind you."),
+    ("every time you laugh, every flower near you laughs too",
+     "The garden keeper had to wear earplugs all spring.",
+     "My neighbor's roses giggled so loud the bees got confused.",
+     "But me? My laughter made the flowers grow ten feet tall.",
+     "Soon the whole street was hidden behind giant laughing roses.",
+     "I told one sad joke and freed every flower in town.",
+     "In this town, joy spread faster than anyone expected."),
+    ("everyone trades their shadow for a pet at sunset",
+     "Mrs. Park's shadow was a tiny dog that followed her to the bakery.",
+     "My friend's shadow was a parrot that repeated his homework answers.",
+     "But me? I traded mine for a dragon the size of a marble.",
+     "By morning the dragon had grown bigger than our house.",
+     "I taught the dragon to guard the town instead of scaring it.",
+     "In this town, your shadow chose you, not the other way around."),
+    ("every time you cry, it rains only on you",
+     "The bus driver carried an umbrella just for sad passengers like him.",
+     "My sister kept a raincoat in her school bag all year.",
+     "But me? My tears made puddles that showed tomorrow's weather.",
+     "One stormy night my puddle showed a flood coming.",
+     "I cried on purpose to warn the whole town before the river rose.",
+     "In this town, even sadness could save the day."),
+    ("every time you run, the ground turns into a trampoline for one step",
+     "Postmen bounced from house to house without touching the ground twice.",
+     "My gym teacher timed bouncing laps around the track.",
+     "But me? My bounce made every window rattle in the street.",
+     "One morning I bounced so high I landed on the school roof.",
+     "I used the bounces to reach a kite stuck forty feet up.",
+     "In this town, every step was a small adventure."),
+    ("everyone hiccups stars when they are scared",
+     "The night guard's hiccups lit up the whole harbor.",
+     "Babies in town hiccupped tiny stars instead of crying.",
+     "But me? My stars spelled words nobody could read.",
+     "One dark night my stars spelled the warning just in time.",
+     "I hiccupped a sky full of stars to guide the lost boats home.",
+     "In this town, being scared lit up the dark."),
+    ("whatever you draw on walls comes alive at midnight",
+     "The baker's painted cakes smelled delicious every night.",
+     "Kids drew extra doors and woke up somewhere new.",
+     "But me? I drew a dragon once, and it never left.",
+     "My dragon drew friends for the lonely kids of the street.",
+     "I drew a door home and stepped through just before midnight.",
+     "In this town, every drawing had a life of its own."),
+    ("every time you forget something, it appears on someone else's desk",
+     "The librarian found umbrellas, keys and one wedding ring on her desk.",
+     "My homework kept appearing on the teacher's desk.",
+     "But me? Lost things from ten years ago appeared on mine.",
+     "One lost thing opened a secret door under the school.",
+     "I returned every lost thing it showed me, one by one.",
+     "In this town, nothing forgotten was ever truly gone."),
+    ("everyone sleeps hanging upside down from the ceiling at night",
+     "Dad snored so loud my ceiling lamp swung all night.",
+     "My cat learned to sleep upside down faster than anyone.",
+     "But me? I was the only kid who woke up on the floor.",
+     "One night I discovered the floor held a secret tunnel.",
+     "I guided our whole street through the tunnel to safety.",
+     "In this town, falling down was never the end."),
+    ("every time you whisper a secret, the whole street hears it",
+     "Grandmas learned sign language to keep their secrets safe.",
+     "The mayor whispered once and the whole square knew by lunch.",
+     "But me? My whisper only reached one person — the right one.",
+     "That one whisper saved my best friend from a terrible mistake.",
+     "I whispered one kind secret and the whole street smiled.",
+     "In this town, secrets traveled faster than bicycles."),
+    ("every time you hiccup, your hat flies to someone who needs it more",
+     "My green hat kept landing on sad kids who needed a friend.",
+     "The town mayor owned forty hats and lost them all weekly.",
+     "But me? My hat chose a stranger every single time.",
+     "One hiccup sent my hat across the river to a stranded boat.",
+     "I chased my hat into a journey I will never forget.",
+     "In this town, kindness always found its way back."),
+    ("everyone swaps bodies with their shadow after every sunset",
+     "Teachers became students for one hour every evening.",
+     "My shadow did my homework better than I ever did.",
+     "But me? My shadow refused to swap back one night.",
+     "We took turns running the town until dawn together.",
+     "At sunrise my shadow baked me a cake and forgave me.",
+     "In this town, we were never just one person."),
+]
+_TOWN_EMOJIS = ["😳", "💔", "🔥", "🎯", "👺", "😱"]
+
+
+def pick_town_topic(seed_offset: int = 0) -> dict:
+    """One 'In This Town' episode premise: hook rule -> world examples -> narrator twist ->
+    conflict -> climax -> heart ending. Deterministic rotation by date + seed_offset."""
+    from datetime import date as _date
+    n = _date.today().toordinal() + seed_offset * 7
+    rule, ex1, ex2, diff, conflict, climax, twist = _TOWN_RULES[n % len(_TOWN_RULES)]
+    emoji = _TOWN_EMOJIS[n % len(_TOWN_EMOJIS)]
+    title = f"In this town, {rule} {emoji}"
+    beats = [
+        f"In this town, {rule}.",
+        ex1,
+        ex2,
+        diff,
+        conflict,
+        climax,
+        twist,
+    ]
+    return {
+        "title": title,
+        "summary": " ".join(beats),
+        "link": "",
+        "query": "town story",
+        "story_premise": rule,
+        "town": True,
+        "source_domain": "original story",
+    }
+
+
 def pick_topic(seed_offset: int = 0) -> dict:
     """One viral topic for a Short (daily rotation among the top 10 scorers).
 

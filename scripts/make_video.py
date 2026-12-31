@@ -80,9 +80,14 @@ def _elevenlabs_tts(text: str, dest) -> bool:
     return True
 
 
-def tts_save(text: str, voice: str, dest, rate: str = "-10%") -> None:
-    """ElevenLabs if configured, else edge-tts with retries at a slightly slower rate."""
-    if (os.getenv("ELEVENLABS_API_KEY") or "").strip():
+def tts_save(text: str, voice: str, dest, rate: str = "-10%", fmt: str | None = None) -> None:
+    """ElevenLabs if configured for this format, else edge-tts with retries.
+
+    ELEVENLABS_FORMATS (default 'shorts') limits premium voice to those formats
+    so the limited character quota is spent where retention matters most."""
+    formats = (os.getenv("ELEVENLABS_FORMATS") or "shorts").lower()
+    use_eleven = bool((os.getenv("ELEVENLABS_API_KEY") or "").strip()) and (fmt is None or fmt in formats)
+    if use_eleven:
         try:
             if _elevenlabs_tts(text, dest):
                 return
@@ -351,6 +356,15 @@ def _best_hook_line(title: str) -> str:
 
 
 def template_script(topic: dict, fmt: str = "shorts", topics: list[dict] | None = None) -> str:
+    if topic.get("town"):
+        # "In This Town" episode: beat 1 is the rule hook itself, then world/different/conflict/climax/twist
+        beats = [_punct(s) for s in sentences(topic.get("summary", "")) if len(s) >= 30]
+        return " ".join(beats)
+    if topic.get("story_premise"):
+        # Original first-person story: title hook -> setting -> escalation beats -> twist (summary sentences)
+        spoken_title = re.sub(r"[^\x00-\x7F]+", "", _clean_title(topic)).strip()
+        beats = [_punct(s) for s in sentences(topic.get("summary", "")) if len(s) >= 30]
+        return " ".join([_punct(spoken_title)] + beats)
     if fmt == "long":
         items = topics or [topic]
         if len(items) == 1:
@@ -418,6 +432,13 @@ def _truncate_title(title: str, limit: int) -> str:
 
 
 def make_title(topic: dict, fmt: str = "shorts", topics: list[dict] | None = None) -> str:
+    if topic.get("story_premise"):
+        title = _clean_title(topic)  # keep the dramatic first-person story title as-is (incl. emoji)
+        if fmt == "long":
+            return _truncate_title(title, 67) if len(title) > 70 else title
+        if len(title) > 82:
+            title = _truncate_title(title, 79)
+        return f"{title} #shorts"
     title = _best_title(_clean_title(topic))
     if fmt == "long":
         # No "roundup" branding — clean subject-first entertainment title (audit fix)
@@ -751,7 +772,7 @@ def render_video(topic: dict, script: str, workdir: Path, voice: str | None = No
     voice = voice or pick_voice()  # rotating male/female mix, one per day
     print(f"[make_video] voice: {voice} format: {fmt}")
     audio = workdir / "voice.mp3"
-    tts_save(script, voice, audio)
+    tts_save(script, voice, audio, fmt=fmt)
     duration = probe_duration(audio, script)
 
     size = LANDSCAPE if fmt == "long" else PORTRAIT
@@ -827,7 +848,8 @@ def make_video(topic: dict, fmt: str = "shorts", topics: list[dict] | None = Non
         image_sources = []
     elif style in ("stickman", "roblox"):
         from stickman import render_stickman_video
-        video = render_stickman_video(script, _clean_title(topic)[:70], fmt, voice, kind=style, workdir=workdir)
+        video = render_stickman_video(script, _clean_title(topic)[:70], fmt, voice, kind=style, workdir=workdir,
+                                      town=bool(topic.get("town")))
         thumb = workdir / "thumbnail.jpg"
         thumbnail_path = str(thumb) if thumb.exists() else None
         image_sources = []

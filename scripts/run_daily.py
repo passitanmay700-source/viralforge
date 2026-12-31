@@ -27,7 +27,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from make_video import make_video, topic_fact_sentences  # noqa: E402
-from trend_scan import pick_topic  # noqa: E402
+from trend_scan import pick_story_topic, pick_topic, pick_town_topic  # noqa: E402
 from upload_youtube import upload  # noqa: E402
 
 
@@ -67,20 +67,30 @@ def main() -> int:
         try:
             if fmt == "long":
                 # ONE main storyline per Long (hero/topic -> escalation -> twist), not a roundup
-                topic = pick_topic(seed_offset=args.seed_offset)
+                if eff_style == "roblox":
+                    topic = pick_town_topic(seed_offset=args.seed_offset)
+                else:
+                    topic = pick_topic(seed_offset=args.seed_offset)
                 topics = [topic]
                 print(f"TOPIC[{label}]: main story - {topic['title']}")
                 meta = make_video(topic, fmt="long", topics=topics, style=eff_style)
             else:
-                topic = pick_topic(seed_offset=args.seed_offset)
-                if not os.getenv("LLM_API_KEY"):
-                    # Length guard: re-pick (max 6 tries) until a topic has enough
-                    # sourced fact sentences for a full ~1-minute Short.
-                    tries = 0
-                    while len(topic_fact_sentences(topic, limit=6)) < 5 and tries < 5:
-                        tries += 1
-                        print(f"[{label}] topic facts too thin, re-picking ({tries}/5)...")
-                        topic = pick_topic(seed_offset=args.seed_offset + tries)
+                if eff_style == "roblox":
+                    # "In This Town" episode: one world-rule story, Green Hat Kid narrator
+                    topic = pick_town_topic(seed_offset=args.seed_offset + idx - 1)
+                elif eff_style == "stickman":
+                    # Original first-person dramatic story per Short
+                    topic = pick_story_topic(seed_offset=args.seed_offset + idx - 1)
+                else:
+                    topic = pick_topic(seed_offset=args.seed_offset)
+                    if not os.getenv("LLM_API_KEY"):
+                        # Length guard: re-pick (max 6 tries) until a topic has enough
+                        # sourced fact sentences for a full ~1-minute Short.
+                        tries = 0
+                        while len(topic_fact_sentences(topic, limit=6)) < 5 and tries < 5:
+                            tries += 1
+                            print(f"[{label}] topic facts too thin, re-picking ({tries}/5)...")
+                            topic = pick_topic(seed_offset=args.seed_offset + tries)
                 print(f"TOPIC[{label}]: {topic['title']}")
                 meta = make_video(topic, fmt="shorts", style=eff_style)
             print(f"[{label}] VIDEO: {meta['video_path']}")
