@@ -9,16 +9,27 @@ stick figures and painted backgrounds are original/generated here.
 """
 import hashlib
 import math
+import os
+import random
 import re
 import subprocess
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "storystudio" / "assets"
 if not ASSETS.exists():
     ASSETS = ROOT / "assets"  # cloud root layout
+
+# --- optional Blender sprite pipeline (real 3D-rendered characters) ---
+try:
+    from blender_assets import sprite_frame as _blender_sprite_frame, preload_for_scenes as _blender_preload
+except Exception:
+    _blender_sprite_frame = None
+    _blender_preload = None
+
+_BLENDER_SPRITE_CACHE: dict[str, Image.Image | None] = {}
 
 
 def _seg(p, ang_deg, length, face=1):
@@ -55,13 +66,13 @@ def _pose_at(action: str, t: float) -> dict:
     if action == "walk":
         p = t * 2 * math.pi * 1.6
         s = math.sin(p)
-        return {"legL": (22 * s, 20 * max(0.0, -math.sin(p - 0.7))), "legR": (-22 * s, 20 * max(0.0, math.sin(p - 0.7))),
-                "armL": (-16 * s, 12), "armR": (16 * s, 12), "lean": 6, "bounce": -abs(math.sin(p)) * 0.012}
+        return {"legL": (35 * s, 30 * max(0.0, -math.sin(p - 0.7))), "legR": (-35 * s, 30 * max(0.0, math.sin(p - 0.7))),
+                "armL": (-25 * s, 15), "armR": (25 * s, 15), "lean": 6, "bounce": -abs(math.sin(p)) * 0.012}
     if action == "run":
         p = t * 2 * math.pi * 2.4
         s = math.sin(p)
-        return {"legL": (42 * s, 42 * max(0.0, -math.sin(p - 0.7))), "legR": (-42 * s, 42 * max(0.0, math.sin(p - 0.7))),
-                "armL": (-35 * s, 60), "armR": (35 * s, 60), "lean": 18, "bounce": -abs(math.sin(p)) * 0.03}
+        return {"legL": (55 * s, 55 * max(0.0, -math.sin(p - 0.7))), "legR": (-55 * s, 55 * max(0.0, math.sin(p - 0.7))),
+                "armL": (-45 * s, 70), "armR": (45 * s, 70), "lean": 18, "bounce": -abs(math.sin(p)) * 0.03}
     if action == "point":
         bob = math.sin(t * 3) * 0.004
         return {"legL": (6, 4), "legR": (-6, 4), "armL": (10, 14), "armR": (58, 26), "lean": 4, "bounce": bob}
@@ -250,9 +261,6 @@ def draw_roblox_v2(img: Image.Image, cx: float, ground_y: float, h: float, pose:
 
 def _draw_greenhat(img: Image.Image, cx: float, ground_y: float, h: float, pose: dict, face: str = "smile") -> None:
     """Green Hat Kid: lime alien beanie (antenna + three eyes), lime tee, black pants, peach-yellow skin."""
-    # Town narrator now uses the cinematic anime hero + signature green cap.
-    _draw_anime_reflected(img, cx, ground_y, h, pose, face=face, outfit="school", hair="blonde")
-    return
     d = ImageDraw.Draw(img, "RGBA")
     ink = (22, 20, 28)
     skin, skin_d = (240, 200, 160), (214, 172, 128)
@@ -896,92 +904,57 @@ _HAIR = {
 }
 
 
-def _strand_curve(d, p0, p1, p2, r0, color, steps=14):
-    """One tapered curved hair strand: thick line segments + round caps along
-    a quadratic bezier (continuous molded strand, no beads, no outline)."""
-    pts = []
-    for i in range(steps + 1):
-        t = i / steps
-        mt = 1.0 - t
-        pts.append((mt * mt * p0[0] + 2 * mt * t * p1[0] + t * t * p2[0],
-                    mt * mt * p0[1] + 2 * mt * t * p1[1] + t * t * p2[1],
-                    max(1.2, r0 * (1.0 - 0.78 * t))))
-    for (x1, y1, r1), (x2, y2, _r2) in zip(pts, pts[1:]):
-        d.line([(x1, y1), (x2, y2)], fill=color, width=max(2, int(2 * r1)), joint="curve")
-    for x, y, r in pts:
-        d.ellipse([x - r, y - r, x + r, y + r], fill=color)
-
-
-def _hair_spikes(d, hx, top_y, s, hair, back=False, outfit=None):
-    """Curved-strand hair (viral molded-hair look): swept strands behind the
-    cube, soft fringe + side strands in front. Mom (outfit='mom') gets long
-    straight chestnut hair down both sides instead of any spikes."""
-    base, dark, light = _HAIR.get(hair, _HAIR["blonde"])
-    base_a, dark_a = base + (255,), dark + (255,)
-    if outfit == "mom":
-        if back:
-            # long hair mass behind the cube, down past the shoulders
-            for _sgn in (-1, 1):
-                d.polygon([(hx + _sgn * s * 0.56, top_y + s * 0.02), (hx + _sgn * s * 0.30, top_y + s * 0.02),
-                           (hx + _sgn * s * 0.36, top_y + s * 1.30), (hx + _sgn * s * 0.54, top_y + s * 1.56)],
-                          fill=base_a)
-            for sgn in (-1, 1):
-                for k in range(4):
-                    off = 0.34 + k * 0.08
-                    _strand_curve(d,
-                                  (hx + sgn * off * s, top_y + s * 0.06),
-                                  (hx + sgn * (off + 0.10) * s, top_y + s * 0.85),
-                                  (hx + sgn * (off + 0.04) * s, top_y + s * 1.58),
-                                  s * 0.05, base_a if k % 2 == 0 else dark_a)
-        else:
-            # soft bangs: short curved strands, tips just above the brows
-            for k in range(9):
-                u = (k + 0.5) / 9
-                bx = hx - s * 0.46 + u * s * 0.92
-                tipx = bx + (u - 0.5) * s * 0.50
-                tipy = top_y + s * (0.32 + 0.06 * ((k * 31) % 3) / 2)
-                _strand_curve(d, (bx, top_y + s * 0.02),
-                              (bx + (tipx - bx) * 0.3, top_y + s * 0.20), (tipx, tipy),
-                              s * 0.044, base_a if k % 2 == 0 else dark_a)
-        return
+def _hair_spikes(d, hx, top_y, s, hair, back=False):
+    base, dark, light = _HAIR.get(hair, _HAIR["silver"])
     if back:
-        # swept curved strands: rise up and out, tips droop (fluffy volume,
-        # alternating base/dark tones, NO black outline -> no porcupine look)
-        for ang in range(-160, 161, 14):
+        # big spiky volume all around the head (viral silhouette): long spikes on top,
+        # long strands hanging at the sides, base color with a darker shade sliver each
+        for ang in range(-170, 171, 18):
             a = math.radians(ang)
-            ln = 0.52 + 0.34 * abs(math.cos(a)) + 0.05 * ((abs(ang) * 7) % 3) / 2
-            bx = hx + math.sin(a) * s * 0.26
-            by = top_y + s * 0.10
-            cx_ = hx + math.sin(a) * s * ln * 0.88
-            cy_ = top_y - math.cos(a) * s * ln * 0.98 + s * 0.06
-            tx = hx + math.sin(a) * s * ln * 1.04 + math.cos(a) * s * 0.10
-            ty = top_y - math.cos(a) * s * ln * 0.70 + s * 0.18
-            col = base_a if ((ang // 20) % 2 == 0) else dark_a
-            _strand_curve(d, (bx, by), (cx_, cy_), (tx, ty), s * 0.09, col)
+            ln = 0.82 + 0.58 * abs(math.cos(a)) + 0.10 * ((abs(ang) * 7) % 3) / 2
+            wd = 0.27
+            bx = hx + math.sin(a) * s * 0.28
+            by = top_y + s * 0.12
+            tx = hx + math.sin(a) * s * ln
+            ty = top_y - math.cos(a) * s * ln * 0.9
+            px, py = math.cos(a) * s * wd, math.sin(a) * s * wd
+            d.polygon([(bx - px, by - py), (bx + px, by + py), (tx, ty)],
+                      fill=base + (255,), outline=(30, 26, 34, 255))
+            # shade sliver along one edge of the spike
+            mx2 = (bx + tx) / 2 + px * 0.35
+            my2 = (by + ty) / 2 + py * 0.35
+            d.polygon([(bx + px * 0.2, by + py * 0.2), (tx, ty), (mx2, my2)],
+                      fill=dark + (255,))
     else:
-        # side strands hanging beside the face
+        # side strands hanging beside the face (reference hair volume)
         for sgn in (-1, 1):
-            for k in range(3):
-                off = 0.40 + k * 0.07
-                _strand_curve(d,
-                              (hx + sgn * off * s, top_y + s * 0.04),
-                              (hx + sgn * (off + 0.07) * s, top_y + s * 0.36),
-                              (hx + sgn * (off + 0.01) * s, top_y + s * (0.60 + k * 0.06)),
-                              s * 0.052, base_a if k % 2 == 0 else dark_a)
-        # fringe: curved chunks over the forehead, tips above the brows
-        for k in range(11):
-            u = (k + 0.5) / 11
-            bx = hx - s * 0.48 + u * s * 0.96
-            tipx = bx + (u - 0.5) * s * 0.50
-            tipy = top_y + s * (0.30 + 0.08 * ((k * 37) % 3) / 2)
-            _strand_curve(d, (bx, top_y + s * 0.02),
-                          (bx + (tipx - bx) * 0.3, top_y + s * 0.20), (tipx, tipy),
-                          s * 0.046, base_a if k % 2 == 0 else dark_a)
+            sx = hx + sgn * s * 0.46
+            d.polygon([(sx - s * 0.09, top_y + s * 0.02), (sx + s * 0.09, top_y + s * 0.02),
+                       (sx + sgn * s * 0.05, top_y + s * 0.62)], fill=base + (255,), outline=(30, 26, 34, 200))
+            d.polygon([(sx - s * 0.05, top_y + s * 0.05), (sx + s * 0.05, top_y + s * 0.05),
+                       (sx - sgn * s * 0.02, top_y + s * 0.48)], fill=dark + (255,))
+        # fringe spikes across the forehead
+        n = 9
+        for k in range(n):
+            u = (k + 0.5) / n
+            bx = hx - s * 0.5 + u * s
+            tipx = bx + (0.5 - u) * s * 0.10
+            tipy = top_y + s * (0.30 + 0.10 * ((k * 37) % 3) / 2)
+            w = s * 0.085
+            d.polygon([(bx - w, top_y + s * 0.02), (bx + w, top_y + s * 0.02), (tipx, tipy)],
+                      fill=base + (255,), outline=(30, 26, 34, 200))
         # highlight strands
         for k in range(3):
             x0 = hx - s * 0.28 + k * s * 0.26
-            _strand_curve(d, (x0, top_y + s * 0.02), (x0 + s * 0.02, top_y + s * 0.12),
-                          (x0 + s * 0.05, top_y + s * 0.22), max(2, int(s * 0.02)), light + (220,))
+            d.line([(x0, top_y + s * 0.02), (x0 + s * 0.05, top_y + s * 0.20)],
+                   fill=light + (220,), width=max(2, int(s * 0.03)))
+        # hair texture: thin strand lines in a base/dark mix tone (not a black band)
+        _mix = tuple((base[i] + dark[i]) // 2 for i in range(3))
+        for k in range(7):
+            x0 = hx - s * 0.42 + k * s * 0.14
+            ln = s * (0.15 + 0.045 * ((k * 29) % 3))
+            d.line([(x0, top_y + s * 0.03), (x0 + s * 0.018, top_y + ln)],
+                   fill=_mix + (255,), width=max(1, int(s * 0.010)))
 
 
 def _draw_anime_reflected(frame: Image.Image, cx: float, gy: float, h: float, pose: dict,
@@ -1005,7 +978,7 @@ def _draw_anime_reflected(frame: Image.Image, cx: float, gy: float, h: float, po
 
 
 def draw_robo_anime(img: Image.Image, cx: float, ground_y: float, h: float, pose: dict,
-                    face: str = "smile", outfit: str = "school", hair: str = "blonde") -> None:
+                    face: str = "smile", outfit: str = "school", hair: str = "silver") -> None:
     """Cinematic blocky character: cube body + anime eyes + spiky hair + outfit detail.
     All original drawn shapes (no Roblox meshes/assets)."""
     d = ImageDraw.Draw(img, "RGBA")
@@ -1122,17 +1095,23 @@ def draw_robo_anime(img: Image.Image, cx: float, ground_y: float, h: float, pose
     # head cube
     s = 0.225 * h
     hx, hy = j["head"]
-    ox, oy = s * 0.20, -s * 0.20
+    ox, oy = s * 0.32, -s * 0.32
     top_y = hy - s / 2
     # back hair spikes behind cube
-    _hair_spikes(d, hx, top_y, s, hair, back=True, outfit=outfit)
+    _hair_spikes(d, hx, top_y, s, hair, back=True)
     # cube top + side + front
     d.polygon([(hx - s / 2, top_y), (hx - s / 2 + ox, top_y + oy),
-               (hx + s / 2 + ox, top_y + oy), (hx + s / 2, top_y)], fill=_HAIR.get(hair, _HAIR["blonde"])[0] + (255,))
+               (hx + s / 2 + ox, top_y + oy), (hx + s / 2, top_y)], fill=_HAIR.get(hair, _HAIR["silver"])[1] + (255,))
     d.polygon([(hx + s / 2, top_y), (hx + s / 2 + ox, top_y + oy),
                (hx + s / 2 + ox, hy + s / 2 + oy), (hx + s / 2, hy + s / 2)], fill=skin_d + (255,))
     d.rectangle([hx - s / 2, top_y, hx + s / 2, hy + s / 2], fill=skin + (255,))
-    # mom long hair is handled inside _hair_spikes(outfit="mom")
+    # mom hairnet over the back/top hair
+    if outfit == "mom":
+        d.arc([hx - s * 0.62, top_y - s * 0.28, hx + s * 0.62, top_y + s * 0.55], 180, 360,
+              fill=(235, 235, 240, 200), width=max(2, int(s * 0.05)))
+        for k in range(-3, 4):
+            d.line([(hx + k * s * 0.16, top_y - s * 0.18), (hx + k * s * 0.10, top_y + s * 0.10)],
+                   fill=(235, 235, 240, 150), width=1)
     if outfit == "demon":  # little horns on the cube head corners
         for sgn in (-1, 1):
             bx = hx + sgn * s * 0.36
@@ -1141,13 +1120,8 @@ def draw_robo_anime(img: Image.Image, cx: float, ground_y: float, h: float, pose
             d.polygon([(bx - s * 0.09, top_y + s * 0.04), (bx + s * 0.09, top_y + s * 0.04), (tipx, tipy)],
                       fill=(232, 220, 200, 255), outline=ink + (255,))
     # fringe
-    _hair_spikes(d, hx, top_y, s, hair, back=False, outfit=outfit)
-    if outfit == "greenhat":  # signature green cap over the hair (town narrator identity)
-        d.pieslice([hx - s * 0.62, top_y - s * 0.58, hx + s * 0.62, top_y + s * 0.22], 180, 360,
-                   fill=(52, 168, 64, 255))
-        d.ellipse([hx - s * 0.74, top_y + s * 0.02, hx + s * 0.74, top_y + s * 0.28], fill=(38, 138, 50, 255))
-        d.ellipse([hx - s * 0.07, top_y - s * 0.62, hx + s * 0.07, top_y - s * 0.48], fill=(120, 230, 130, 255))
-    d.rectangle([hx - s / 2, top_y, hx + s / 2, hy + s / 2], outline=skin_d + (255,), width=max(1, int(h * 0.0035)))
+    _hair_spikes(d, hx, top_y, s, hair, back=False)
+    d.rectangle([hx - s / 2, top_y, hx + s / 2, hy + s / 2], outline=ink + (255,), width=max(2, int(h * 0.006)))
     # warm rim light on the right edge of the head cube
     d.line([(hx + s * 0.50, top_y + s * 0.08), (hx + s * 0.50, hy + s * 0.40)],
            fill=(255, 232, 185, 130), width=max(2, int(s * 0.028)))
@@ -1356,25 +1330,25 @@ def _story_outfit(sentence: str) -> tuple[str, str]:
         return "guard", "grey"
     if re.search(r"deliver|food|rain|bicycle|bike|rider", t):
         return "delivery", "dark"
-    return "school", "blonde"
+    return "school", "silver"
 
 
 def _cast_for(sentence: str):
     t = (sentence or "").lower()
     if re.search(r"demon|devil|gremlin|monster|curse|cursed|whispering voice|dark figure|horns", t):
         return [
-            {"x": 0.34, "gy": 0.905, "h": 0.56, "outfit": "school", "hair": "blonde", "face": "shock", "action": "idle", "flip": False},
+            {"x": 0.34, "gy": 0.905, "h": 0.56, "outfit": "school", "hair": "silver", "face": "shock", "action": "idle", "flip": False},
             {"x": 0.68, "gy": 0.880, "h": 0.58, "outfit": "demon", "hair": "silver", "face": "smug", "action": "point", "flip": True},
         ]
     if re.search(r"bullies|bully|three boys|older boys|boys|laughed|mocked|pushed|shoved|hit him|punched|beat", t):
         return [
-            {"x": 0.50, "gy": 0.905, "h": 0.56, "outfit": "school", "hair": "blonde", "face": "sad", "action": "idle", "flip": False},
+            {"x": 0.50, "gy": 0.905, "h": 0.56, "outfit": "school", "hair": "silver", "face": "sad", "action": "idle", "flip": False},
             {"x": 0.235, "gy": 0.835, "h": 0.48, "outfit": "bully", "hair": "orange", "face": "smug", "action": "point", "flip": True},
             {"x": 0.765, "gy": 0.835, "h": 0.48, "outfit": "bully", "hair": "dark", "face": "smug", "action": "point", "flip": False},
         ]
     if re.search(r"mom|mother|mama|mummy", t):
         return [
-            {"x": 0.33, "gy": 0.905, "h": 0.56, "outfit": "school", "hair": "blonde", "face": "sad", "action": "idle", "flip": False},
+            {"x": 0.33, "gy": 0.905, "h": 0.56, "outfit": "school", "hair": "silver", "face": "sad", "action": "idle", "flip": False},
             {"x": 0.69, "gy": 0.885, "h": 0.58, "outfit": "mom", "hair": "brown", "face": "sad", "action": "idle", "flip": True},
         ]
     return None
@@ -1411,27 +1385,221 @@ def _load_bg(name: str, W: int, H: int) -> Image.Image:
     return im
 
 
-_VIG_CACHE = {}
+# --------------------------- cinematic VFX (viewership/realism boost) ---------------------------
+
+_VFX_CACHE: dict = {}
 
 
-def _cinematic_grade(frame):
-    """Warm viral grade: +contrast/+saturation and a soft vignette so the
-    flat bright sets read as a dark cinematic scene instead of a white room."""
-    rgb = frame.convert("RGB")
-    rgb = ImageEnhance.Color(rgb).enhance(1.14)
-    rgb = ImageEnhance.Contrast(rgb).enhance(1.08)
-    rgb = ImageEnhance.Brightness(rgb).enhance(0.93)
-    key = rgb.size
-    mask = _VIG_CACHE.get(key)
-    if mask is None:
-        w, h = key
-        mask = Image.new("L", (w, h), 0)
-        md = ImageDraw.Draw(mask)
-        md.ellipse([-w * 0.12, -h * 0.18, w * 1.12, h * 1.18], fill=255)
-        mask = mask.filter(ImageFilter.GaussianBlur(radius=max(8, min(w, h) // 10)))
-        _VIG_CACHE[key] = mask
-    darkened = Image.blend(rgb, Image.new("RGB", key, (0, 0, 0)), 0.46)
-    return Image.composite(rgb, darkened, mask)
+def _vfx_vignette(frame: Image.Image, strength: float = 0.55) -> None:
+    W, H = frame.size
+    key = ("vig", W, H, round(float(strength), 4))
+    alpha = _VFX_CACHE.get(key)
+    if alpha is None:
+        vig = Image.new("L", (W, H), 0)
+        d = ImageDraw.Draw(vig)
+        pad = int(min(W, H) * 0.08)
+        d.ellipse([-pad, -pad, W + pad, H + pad], fill=255)
+        vig = vig.filter(ImageFilter.GaussianBlur(radius=int(min(W, H) * 0.12)))
+        alpha = vig.point(lambda v: int((255 - v) * strength))
+        if len(_VFX_CACHE) < 16:
+            _VFX_CACHE[key] = alpha
+    dark = Image.new("RGBA", (W, H), (0, 0, 0, 255))
+    frame.paste(dark, (0, 0), alpha)
+
+
+def _vfx_color_grade(frame: Image.Image, mood: str = "cinematic") -> Image.Image:
+    # cinematic contrast + slight warm/cool pop
+    frame = ImageEnhance.Contrast(frame).enhance(1.12)
+    frame = ImageEnhance.Color(frame).enhance(1.18)
+    frame = ImageEnhance.Brightness(frame).enhance(1.02)
+    if mood == "sad":
+        frame = ImageEnhance.Color(frame).enhance(0.82)
+        frame = ImageEnhance.Brightness(frame).enhance(0.96)
+    elif mood == "shock":
+        frame = ImageEnhance.Contrast(frame).enhance(1.08)
+    # subtle split-tone via overlay (gradient mask cached per resolution)
+    W, H = frame.size
+    key = ("grad", W, H)
+    grad = _VFX_CACHE.get(key)
+    if grad is None:
+        import numpy as _np
+        col = (_np.linspace(0, 255, H, dtype=_np.uint8)[:, None]).repeat(W, axis=1)
+        grad = Image.fromarray(col, mode="L")
+        if len(_VFX_CACHE) < 16:
+            _VFX_CACHE[key] = grad
+    top = Image.new("RGBA", (W, H), (255, 170, 90, 18))
+    bot = Image.new("RGBA", (W, H), (60, 90, 180, 22))
+    frame = Image.alpha_composite(frame.convert("RGBA"), Image.composite(bot, top, grad))
+    return frame
+
+
+def _vfx_bloom(frame: Image.Image, threshold: int = 210, radius: int = 18, strength: float = 0.35) -> Image.Image:
+    src = frame.convert("RGBA")
+    # extract highlights
+    lum = src.convert("L").point(lambda v: 255 if v > threshold else 0)
+    glow = Image.composite(src, Image.new("RGBA", src.size, (0, 0, 0, 255)), lum)
+    glow = glow.filter(ImageFilter.GaussianBlur(radius=radius))
+    # soften glow alpha
+    r, g, b, a = glow.split()
+    a = a.point(lambda v: int(v * strength))
+    glow = Image.merge("RGBA", (r, g, b, a))
+    return Image.alpha_composite(src, glow)
+
+
+def _vfx_chromatic(frame: Image.Image, px: int = 2) -> Image.Image:
+    if px <= 0:
+        return frame
+    src = frame.convert("RGBA")
+    r, g, b, a = src.split()
+    r = ImageChops.offset(r, px, 0)
+    b = ImageChops.offset(b, -px, 0)
+    return Image.merge("RGBA", (r, g, b, a))
+
+
+def _vfx_particles(frame: Image.Image, kind: str, t: float, seed: int = 0, intensity: float = 1.0) -> None:
+    """Lightweight cinematic particles (dust/sparks/embers/confetti/rain streaks)."""
+    W, H = frame.size
+    rnd = random.Random(seed + int(t * 30))
+    ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(ov)
+    if kind in ("sparks", "impact", "shock"):
+        n = int(28 * intensity)
+        for _ in range(n):
+            x = rnd.uniform(W * 0.2, W * 0.8)
+            y = rnd.uniform(H * 0.25, H * 0.75)
+            ang = rnd.uniform(0, math.pi * 2)
+            ln = rnd.uniform(10, 60) * intensity
+            col = (255, rnd.randint(180, 240), rnd.randint(60, 140), rnd.randint(120, 220))
+            d.line([(x, y), (x + math.cos(ang) * ln, y + math.sin(ang) * ln)], fill=col, width=3)
+    if kind in ("embers", "fire", "angry"):
+        for _ in range(int(24 * intensity)):
+            x = rnd.uniform(W * 0.15, W * 0.85)
+            y = (rnd.uniform(0, H) - t * 120 * rnd.uniform(0.3, 1.2)) % H
+            r = rnd.uniform(2, 6)
+            col = (255, rnd.randint(90, 170), 40, rnd.randint(90, 180))
+            d.ellipse([x - r, y - r, x + r, y + r], fill=col)
+    if kind in ("dust", "run", "walk"):
+        for _ in range(int(14 * intensity)):
+            x = rnd.uniform(W * 0.2, W * 0.8)
+            y = rnd.uniform(H * 0.72, H * 0.9)
+            r = rnd.uniform(8, 28)
+            col = (220, 215, 200, rnd.randint(20, 60))
+            d.ellipse([x - r, y - r * 0.5, x + r, y + r * 0.5], fill=col)
+    if kind in ("confetti", "happy", "dance"):
+        cols = [(255, 90, 90), (90, 210, 255), (255, 220, 90), (120, 255, 140), (220, 140, 255)]
+        for _ in range(int(30 * intensity)):
+            x = rnd.uniform(0, W)
+            y = (rnd.uniform(0, H) + t * 140 * rnd.uniform(0.3, 1.2)) % H
+            c0 = cols[rnd.randrange(len(cols))]
+            d.rectangle([x, y, x + rnd.randint(6, 14), y + rnd.randint(10, 20)], fill=c0 + (180,))
+    frame.alpha_composite(ov)
+
+
+def _vfx_speed_lines(frame: Image.Image, cx: float, cy: float, intensity: float = 1.0) -> None:
+    W, H = frame.size
+    ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(ov)
+    n = int(36 * intensity)
+    for i in range(n):
+        ang = (i / n) * math.pi * 2
+        r1 = min(W, H) * random.uniform(0.28, 0.38)
+        r2 = min(W, H) * random.uniform(0.48, 0.72)
+        x1, y1 = cx + math.cos(ang) * r1, cy + math.sin(ang) * r1
+        x2, y2 = cx + math.cos(ang) * r2, cy + math.sin(ang) * r2
+        d.line([(x1, y1), (x2, y2)], fill=(255, 255, 255, random.randint(35, 90)), width=3)
+    frame.alpha_composite(ov)
+
+
+def _vfx_camera_shake(t: float, intensity: float = 6.0) -> tuple[int, int]:
+    # deterministic pseudo-shake
+    return (int(math.sin(t * 24.0) * intensity), int(math.cos(t * 29.0) * intensity * 0.6))
+
+
+def apply_cinematic_vfx(frame: Image.Image, scene: dict, t: float, idx: int) -> Image.Image:
+    """Apply post FX to make frames feel like a real Roblox/viral short."""
+    fx_name = (scene.get("fx") or "").lower()
+    face = (scene.get("face") or "smile").lower()
+    action = (scene.get("action") or "idle").lower()
+    W, H = frame.size
+    src = frame.convert("RGBA")
+
+    # camera shake for high-energy moments
+    shake = 0.0
+    if fx_name in ("impact", "shock", "sparks", "exclaim") or action in ("run", "jump"):
+        shake = 7.0 if fx_name in ("impact", "shock") else 4.0
+    if shake:
+        dx, dy = _vfx_camera_shake(t + idx * 0.7, shake)
+        canvas = Image.new("RGBA", (W, H), (0, 0, 0, 255))
+        canvas.paste(src, (dx, dy))
+        src = canvas
+
+    # particle layers
+    if fx_name in ("sparks", "shock", "impact", "exclaim"):
+        _vfx_particles(src, "sparks", t, seed=idx, intensity=1.0)
+    if fx_name in ("embers", "fire") or "angry" in face:
+        _vfx_particles(src, "embers", t, seed=idx + 3, intensity=0.8)
+    if action in ("run", "walk"):
+        _vfx_particles(src, "dust", t, seed=idx + 5, intensity=0.6)
+    if fx_name in ("confetti",) or (action == "dance"):
+        _vfx_particles(src, "confetti", t, seed=idx + 9, intensity=0.7)
+
+    # speed lines for action
+    if action in ("run", "jump") or fx_name in ("impact", "shock"):
+        _vfx_speed_lines(src, W * 0.5, H * 0.45, intensity=0.7 if action == "run" else 1.0)
+
+    # bloom + chromatic + grade + vignette
+    mood = "sad" if face == "sad" else "shock" if face in ("shock", "angry") else "cinematic"
+    graded = _vfx_color_grade(src, mood=mood)
+    bloomed = _vfx_bloom(graded, threshold=205, radius=max(10, W // 90), strength=0.28)
+    final = _vfx_chromatic(bloomed, px=2 if W >= 900 else 1)
+    _vfx_vignette(final, strength=0.50)
+    return final.convert("RGB")
+
+
+def _load_blender_sprite(character: str, action: str, t: float) -> Image.Image | None:
+    """Load a Blender-rendered sprite frame if available (cached)."""
+    if _blender_sprite_frame is None:
+        return None
+    try:
+        p = _blender_sprite_frame(character, action, t)
+        if not p:
+            return None
+        key = str(p)
+        if key not in _BLENDER_SPRITE_CACHE:
+            _BLENDER_SPRITE_CACHE[key] = Image.open(p).convert("RGBA")
+        return _BLENDER_SPRITE_CACHE[key].copy()
+    except Exception:
+        return None
+
+
+def _draw_blender_actor(frame: Image.Image, cx: float, ground_y: float, h: float, pose: dict,
+                        face: str, outfit: str, hair: str, action: str, t: float) -> bool:
+    """Try to draw a Blender-rendered character sprite. Returns True on success."""
+    char = "greenhat" if outfit == "greenhat" else outfit
+    spr = _load_blender_sprite(char, action, t)
+    if spr is None:
+        spr = _load_blender_sprite(char, "idle", t)
+    if spr is None:
+        return None
+    # Crop transparent margins so character feet land on ground_y and height matches h
+    try:
+        ab = spr.getchannel("A").getbbox()
+        if ab and (ab[2] - ab[0]) > 8 and (ab[3] - ab[1]) > 8:
+            spr = spr.crop(ab)
+    except Exception:
+        pass
+    # scale sprite to target height
+    target_h = int(h * 1.04)
+    scale = target_h / max(1, spr.height)
+    target_w = max(1, int(spr.width * scale))
+    spr = spr.resize((target_w, target_h), Image.LANCZOS)
+    # flip for facing direction
+    if pose.get("face_dir", 1) < 0:
+        spr = ImageOps.mirror(spr)
+    x = int(cx - target_w / 2)
+    y = int(ground_y - target_h)
+    frame.alpha_composite(spr, (x, y))
+    return True
 
 
 def render_frames(scenes: list[dict], out_dir: Path, size=(540, 960), fps: int = 25) -> list[Path]:
@@ -1479,31 +1647,53 @@ def render_frames(scenes: list[dict], out_dir: Path, size=(540, 960), fps: int =
                         if close_focus:
                             mgy = mgy + mh * 0.28
                             mh = mh * 1.5
-                        if m.get("outfit") == "greenhat":
-                            _draw_greenhat(frame, mx, mgy, mh, mpose, face=m.get("face", "smile"))
-                        else:
-                            _draw_anime_reflected(frame, mx, mgy, mh, mpose, m.get("face", "smile"),
-                                                  m.get("outfit", "school"), m.get("hair", "blonde"))
+                        # Prefer Blender-rendered 3D character sprites when available
+                        used_blender = False
+                        if sc.get("use_blender"):
+                            used_blender = bool(_draw_blender_actor(frame, mx, mgy, mh, mpose, m.get("face", "smile"),
+                                                                    m.get("outfit", "school"), m.get("hair", "silver"),
+                                                                    m.get("action", "idle"), lt + mi * 0.2))
+                        if not used_blender:
+                            if m.get("outfit") == "greenhat":
+                                _draw_greenhat(frame, mx, mgy, mh, mpose, face=m.get("face", "smile"))
+                            else:
+                                _draw_anime_reflected(frame, mx, mgy, mh, mpose, m.get("face", "smile"),
+                                                      m.get("outfit", "school"), m.get("hair", "silver"))
                 elif sc.get("framing") == "closeup":
-                    if sc.get("outfit") == "greenhat":
-                        _draw_greenhat(frame, cx, gy + h * 0.30, h * 1.55, pose, face=sc.get("face", "smile"))
-                    else:
-                        _draw_anime_reflected(frame, cx, gy + h * 0.30, h * 1.55, pose, sc.get("face", "smile"),
-                                              sc.get("outfit", "school"), sc.get("hair", "blonde"))
+                    used_blender = False
+                    if sc.get("use_blender"):
+                        used_blender = bool(_draw_blender_actor(frame, cx, gy + h * 0.30, h * 1.55, pose, sc.get("face", "smile"),
+                                                                sc.get("outfit", "school"), sc.get("hair", "silver"),
+                                                                sc.get("action", "idle"), lt))
+                    if not used_blender:
+                        if sc.get("outfit") == "greenhat":
+                            _draw_greenhat(frame, cx, gy + h * 0.30, h * 1.55, pose, face=sc.get("face", "smile"))
+                        else:
+                            _draw_anime_reflected(frame, cx, gy + h * 0.30, h * 1.55, pose, sc.get("face", "smile"),
+                                                  sc.get("outfit", "school"), sc.get("hair", "silver"))
                 else:
-                    if sc.get("outfit") == "greenhat":
-                        _draw_greenhat(frame, cx, gy, h, pose, face=sc.get("face", "smile"))
-                    else:
-                        _draw_anime_reflected(frame, cx, gy, h, pose, sc.get("face", "smile"),
-                                              sc.get("outfit", "school"), sc.get("hair", "blonde"))
+                    used_blender = False
+                    if sc.get("use_blender"):
+                        used_blender = bool(_draw_blender_actor(frame, cx, gy, h, pose, sc.get("face", "smile"),
+                                                                sc.get("outfit", "school"), sc.get("hair", "silver"),
+                                                                sc.get("action", "idle"), lt))
+                    if not used_blender:
+                        if sc.get("outfit") == "greenhat":
+                            _draw_greenhat(frame, cx, gy, h, pose, face=sc.get("face", "smile"))
+                        else:
+                            _draw_anime_reflected(frame, cx, gy, h, pose, sc.get("face", "smile"),
+                                                  sc.get("outfit", "school"), sc.get("hair", "silver"))
             else:
                 draw_stickman(frame, cx, gy, h, pose, face=sc.get("face", "smile"))
             if sc.get("fx"):
                 _draw_fx(frame, sc["fx"], cx, gy, h, lt, si * 3 + 1, W, H)
             if sc.get("punch"):
                 _draw_punch(frame, sc["punch"], W, H, lt)
+            # Cinematic post FX for "real Roblox/viral short" look
+            if sc.get("style") == "roblox" or sc.get("vfx", True):
+                frame = apply_cinematic_vfx(frame.convert("RGBA"), sc, lt, si).convert("RGB")
             pth = out_dir / f"f{idx:05d}.png"
-            (_cinematic_grade(frame) if sc.get("style") == "roblox" else frame.convert("RGB")).save(pth)
+            frame.convert("RGB").save(pth)
             files.append(pth)
             idx += 1
     return files
@@ -1562,13 +1752,25 @@ def render_stickman_video(script: str, title: str, fmt: str, voice: str, kind: s
     town_actions = ["point", "walk", "idle", "point", "run", "jump", "dance"]
     # Per-video hero look: same story character keeps ONE hairstyle, but it
     # changes video-to-video (hash of the title) so uploads never all look alike.
-    _hero_hairs = ["blonde", "blonde", "brown", "dark", "orange"]
+    _hero_hairs = ["silver", "dark", "orange", "brown", "blonde"]
     hero_hair = _hero_hairs[int(hashlib.sha256((title or "hero").encode()).hexdigest()[:8], 16) % len(_hero_hairs)]
     # Per-video hero outfit: clothes change every upload (hash of title, stable within the video)
     _hero_outfits = ["school", "casual", "varsity", "sport", "denim"]
     hero_outfit = _hero_outfits[int(hashlib.sha256(("clothes:" + (title or "hero")).encode()).hexdigest()[:8], 16) % len(_hero_outfits)]
     _bg_alt_cycle = ["stage", "field", "gate", "rain_street", "hospital", "hallway", "cafeteria"]
     prev_bg = None
+    # Blender 3D characters: enabled by default for roblox style when sprites exist;
+    # set BLENDER_CHARACTERS=1 to auto-render via Blender, 0 to disable.
+    use_blender = False
+    if kind == "roblox" and os.getenv("BLENDER_CHARACTERS", "auto").lower() != "0":
+        wanted = {"greenhat" if town else hero_outfit}
+        if _blender_preload and os.getenv("BLENDER_CHARACTERS", "auto").lower() == "1":
+            status = _blender_preload(wanted)
+            use_blender = any(status.values())
+        else:
+            # auto: use pre-rendered sprites if present, no Blender launch required
+            from blender_assets import sprites_ready as _sprites_ready
+            use_blender = any(_sprites_ready(c) for c in wanted)
     for i, s in enumerate(sents):
         scene = {
             "action": town_actions[i % len(town_actions)] if town else _action_for(s, i),
@@ -1578,6 +1780,8 @@ def render_stickman_video(script: str, title: str, fmt: str, voice: str, kind: s
             "style": kind,
             "move": (0.38, 0.62) if i % 2 else (0.62, 0.38),
             "punch": _punch_for(s, i, title),
+            "vfx": kind == "roblox",   # cinematic VFX for viral Roblox-look shorts
+            "use_blender": use_blender,
         }
         if town:
             scene["outfit"] = "greenhat"
@@ -1644,13 +1848,8 @@ def render_stickman_video(script: str, title: str, fmt: str, voice: str, kind: s
             thumb = thumb.resize((1280, 720))
         dr = ImageDraw.Draw(thumb, "RGBA")
         dr.rectangle([0, thumb.height * 0.78, thumb.width, thumb.height], fill=(0, 0, 0, 150))
-        _tt = _thumb_phrase(title).upper()
-        _fs = 64 if fmt != "long" else 54
-        _fo = _font(_fs)
-        while _fs > 20 and dr.textlength(_tt, font=_fo) > thumb.width * 0.9:
-            _fs -= 4
-            _fo = _font(_fs)
-        dr.text((thumb.width * 0.05, thumb.height * 0.82), _tt, font=_fo, fill=(255, 255, 255))
+        dr.text((thumb.width * 0.05, thumb.height * 0.82), _thumb_phrase(title).upper(),
+                font=_font(64 if fmt != "long" else 54), fill=(255, 255, 255))
         thumb.save(workdir / "thumbnail.jpg", quality=88)
     except Exception:
         pass
