@@ -1,0 +1,9 @@
+Source: viewgum/in-this-town-story-skill (https://github.com/viewgum/in-this-town-story-skill)
+License: CC-BY-4.0 (Creative Commons Attribution 4.0 International)
+Downloaded: 2027-01-01
+
+Files in this folder (SKILL.md, beats.md, twists.md, music.md, check.mjs) are
+unmodified copies from that repository, used under CC-BY-4.0 with attribution.
+
+The eleven-beat structure is *adapted* (not copied) in
+scripts/script_writer.py, whose premises and sentences are original.

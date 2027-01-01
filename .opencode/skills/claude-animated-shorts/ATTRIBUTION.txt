@@ -1,0 +1,5 @@
+Source: mromidev/claude-animated-shorts (https://github.com/mromidev/claude-animated-shorts)
+License: MIT
+Downloaded: 2027-01-01
+
+Files in this folder are unmodified copies from that repository, used under the MIT license.

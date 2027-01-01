@@ -80,7 +80,7 @@ def _elevenlabs_tts(text: str, dest) -> bool:
     return True
 
 
-def tts_save(text: str, voice: str, dest, rate: str = "-10%", fmt: str | None = None) -> None:
+def tts_save(text: str, voice: str, dest, rate: str = "+35%", fmt: str | None = None) -> None:
     """ElevenLabs if configured for this format, else edge-tts with retries.
 
     ELEVENLABS_FORMATS (default 'shorts') limits premium voice to those formats
@@ -358,7 +358,7 @@ def _best_hook_line(title: str) -> str:
 def template_script(topic: dict, fmt: str = "shorts", topics: list[dict] | None = None) -> str:
     if topic.get("town"):
         # "In This Town" episode: beat 1 is the rule hook itself, then world/different/conflict/climax/twist
-        beats = [_punct(s) for s in sentences(topic.get("summary", "")) if len(s) >= 30]
+        beats = [_punct(s) for s in sentences(topic.get("summary", "")) if len(s) >= 12]
         return " ".join(beats)
     if topic.get("story_premise"):
         # Original first-person story: title hook -> setting -> escalation beats -> twist (summary sentences)
@@ -449,13 +449,6 @@ def make_title(topic: dict, fmt: str = "shorts", topics: list[dict] | None = Non
 
 
 def make_tags(topic: dict, fmt: str = "shorts") -> list[str]:
-    if topic.get("story_premise") == "cinematic_roblox":
-        words = [w for w in re.findall(r"[A-Za-z]{4,}", topic["title"].lower())
-                 if w not in ("with", "from", "that", "this")]
-        base = ["roblox horror", "roblox story", "creepy roblox", "scary roblox", "roblox animation",
-                "horror story", "scary story", "blender animation", "roblox", "3d animation"]
-        extra = ["shorts", "robloxshorts"] if fmt == "shorts" else []
-        return list(dict.fromkeys(base + words + extra))[:15]
     words = [w for w in re.findall(r"[A-Za-z]{4,}", topic["title"].lower())]
     extra = ["shorts"] if fmt == "shorts" else []
     kw = [w for w in dict.fromkeys(words) if w not in ("with", "from", "this", "that", "after", "over")][:3]
@@ -527,14 +520,6 @@ _CATEGORY_HASHTAGS = [
 
 def make_hashtags(topic: dict, fmt: str = "shorts", topics: list[dict] | None = None) -> list[str]:
     """Topic-aware hashtags (max 15): base + matching category/niche tags."""
-    if topic.get("story_premise") == "cinematic_roblox":
-        base = (["#shorts", "#roblox", "#robloxhorror", "#robloxstory", "#creepyroblox", "#scarystory"]
-                if fmt == "shorts" else
-                ["#roblox", "#robloxhorror", "#robloxstory", "#horrorstory", "#scarystory", "#creepy"])
-        for h in ["#horrorstory", "#scary", "#blenderanimation", "#3danimation", "#creepy", "#robloxfyp", "#animation"]:
-            if h not in base:
-                base.append(h)
-        return base[:15]
     items = topics or [topic]
     text = " " + " ".join(
         (t.get("title", "") + " " + t.get("summary", "") + " " + t.get("query", "")).lower()
@@ -584,21 +569,6 @@ def build_chapters(topics: list[dict], total_dur: float) -> str:
 
 def make_description(topic: dict, script: str, fmt: str = "shorts", topics: list[dict] | None = None,
                      image_sources: list[str] | None = None, chapters: str = "") -> str:
-    if topic.get("story_premise") == "cinematic_roblox":
-        if fmt == "long":
-            head = f"{topic['title']}\n\nAn original multi-chapter 3D animated Roblox-style horror compilation.\n\n"
-        else:
-            head = f"{topic['title']}\n\nOriginal cinematic Roblox-style horror short. Watch with headphones.\n\n"
-        tail = (
-            "\nAbout this video: Original invented horror fiction. Characters, sets and effects were built and "
-            "rendered in Blender (3D) with custom procedural color grading, lighting, VFX and original synthesized "
-            "sound design; narration uses a neural text-to-speech voice.\n"
-            "Disclaimer: Fan-made original horror story. Not affiliated with, endorsed by, or sponsored by "
-            "Roblox Corporation. Roblox is a trademark of Roblox Corporation.\n"
-        )
-        hashtags = " ".join(make_hashtags(topic, fmt, topics))
-        chap_block = (chapters + "\n\n") if chapters else ""
-        return f"{head}{tail}\n{chap_block}{hashtags}"
     if fmt == "long" and topics:
         sources = "\n".join(
             f"{i+1}. {t['title']}\n   Source: {t.get('link','')}" for i, t in enumerate(topics)
@@ -790,19 +760,7 @@ def probe_duration(path: Path, script: str = "") -> float:
             return float(json.loads(out)["format"]["duration"])
         except Exception:
             pass
-    # Fallback without ffprobe: parse "Duration: HH:MM:SS.xx" from `ffmpeg -i` stderr
-    ffmpeg = find_tool("ffmpeg")
-    if ffmpeg:
-        try:
-            r = subprocess.run([ffmpeg, "-i", str(path)], capture_output=True, text=True, timeout=30)
-            err = (r.stderr or "") + (r.stdout or "")
-            m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", err)
-            if m:
-                h, mm, ss = int(m.group(1)), int(m.group(2)), float(m.group(3))
-                return h * 3600 + mm * 60 + ss
-        except Exception:
-            pass
-    # Last resort: estimate from word count (~150 wpm TTS)
+    # No ffprobe (local Windows test): estimate from word count (~150 wpm TTS)
     return max(10.0, len(script.split()) / 2.5) if script else 30.0
 
 
@@ -873,80 +831,12 @@ def render_video(topic: dict, script: str, workdir: Path, voice: str | None = No
     return final
 
 
-def _cinematic_chapters_text(workdir: Path, total_dur: float) -> str:
-    """Build a chapter timestamp block from chapters.json (starts at 0:00, >=10s apart)."""
-    f = workdir / "chapters.json"
-    if not f.exists():
-        return ""
-    try:
-        items = json.loads(f.read_text(encoding="utf-8"))
-    except Exception:
-        return ""
-    if not items:
-        return ""
-    entries = []
-    for idx, it in enumerate(items):
-        t0 = 0.0 if idx == 0 else max(0.0, float(it.get("time", 0.0)))
-        entries.append((t0, str(it.get("title", f"Story {idx + 1}"))[:60]))
-    kept = [entries[0]]
-    for tsec, label in entries[1:]:
-        if tsec - kept[-1][0] >= 10.0 and tsec < total_dur - 5.0:
-            kept.append((tsec, label))
-    if len(kept) < 2:
-        return ""
-    return "\n".join(["Chapters:"] + [f"{_fmt_ts(tsec)} {label}" for tsec, label in kept])
-
-
 def make_video(topic: dict, fmt: str = "shorts", topics: list[dict] | None = None, style: str = "cartoon") -> dict:
-    """Render one video. fmt='shorts' (9:16) or fmt='long' (16:9 multi-chapter compilation).
+    """Render one video. fmt='shorts' (9:16, ~1 min) or fmt='long' (16:9 roundup, ~3-5 min).
 
-    style='cinematic' (flagship): full-3D Blender EEVEE horror scenes with realistic lighting,
-      materials and VFX, post color grade, HUD typography, horror score and neural narration.
-    style='cartoon': 2D cartoon via the story-animation-studio engine.
-    style='stickman'/'roblox': 2D sprite engine with prebuilt Blender character sprites.
-    style='slides': photo + zoompan slides (legacy fallback).
+    style='cartoon' (default): 2D cartoon via the story-animation-studio engine.
+    style='slides': photo + zoompan slides (previous style, kept as fallback).
     """
-    if style in ("cinematic", "roblox_cinematic"):
-        from cinematic_roblox import render_cinematic_video
-        cid = str(topic.get("cinematic_id") or "story")
-        workdir = OUT / f"cine_{fmt}_{cid}_{int(time.time() * 1000)}"
-        voice = os.getenv("CINEMATIC_NARRATOR_VOICE") or pick_voice()
-        render_cinematic_video("", _clean_title(topic), fmt, voice, workdir=workdir, topic=topic)
-        video = workdir / "video.mp4"
-        thumb = workdir / "thumbnail.jpg"
-        thumbnail_path = str(thumb) if thumb.exists() else None
-        image_sources = []
-        nar_file = workdir / "narration.txt"
-        script = nar_file.read_text(encoding="utf-8") if nar_file.exists() else str(topic.get("summary", topic.get("title", "")))
-        dur = probe_duration(video, script)
-        chapters = _cinematic_chapters_text(workdir, dur) if fmt == "long" else ""
-        hashtags = make_hashtags(topic, fmt, [topic])
-        tags = list(dict.fromkeys(make_tags(topic, fmt) + [h.lstrip("#") for h in hashtags]))[:15]
-        meta = {
-            "format": fmt,
-            "style": style,
-            "uses_real_photos": False,
-            "voice": voice,
-            "title": make_title(topic, fmt, [topic]),
-            "description": make_description(topic, script, fmt, [topic], image_sources=None, chapters=chapters),
-            "hashtags": hashtags,
-            "chapters": chapters,
-            "lint_warnings": lint_title_thumb(make_title(topic, fmt, [topic]), ""),
-            "image_sources": image_sources,
-            "tags": tags,
-            "category_id": "20",  # Gaming (Roblox-style horror)
-            "script": script,
-            "script_words": len(script.split()),
-            "duration": round(dur, 2),
-            "thumbnail_path": thumbnail_path,
-            "video_path": str(video),
-            "topic": topic,
-            "topics": [topic],
-        }
-        (OUT / f"metadata_{fmt}.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
-        (OUT / "metadata.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
-        return meta
-
     script = build_script(topic, fmt, topics)
     workdir = OUT / f"latest_{fmt}"
     voice = pick_voice()
