@@ -66,13 +66,13 @@ def _pose_at(action: str, t: float) -> dict:
     if action == "walk":
         p = t * 2 * math.pi * 1.6
         s = math.sin(p)
-        return {"legL": (35 * s, 30 * max(0.0, -math.sin(p - 0.7))), "legR": (-35 * s, 30 * max(0.0, math.sin(p - 0.7))),
-                "armL": (-25 * s, 15), "armR": (25 * s, 15), "lean": 6, "bounce": -abs(math.sin(p)) * 0.012}
+        return {"legL": (22 * s, 20 * max(0.0, -math.sin(p - 0.7))), "legR": (-22 * s, 20 * max(0.0, math.sin(p - 0.7))),
+                "armL": (-16 * s, 12), "armR": (16 * s, 12), "lean": 6, "bounce": -abs(math.sin(p)) * 0.012}
     if action == "run":
         p = t * 2 * math.pi * 2.4
         s = math.sin(p)
-        return {"legL": (55 * s, 55 * max(0.0, -math.sin(p - 0.7))), "legR": (-55 * s, 55 * max(0.0, math.sin(p - 0.7))),
-                "armL": (-45 * s, 70), "armR": (45 * s, 70), "lean": 18, "bounce": -abs(math.sin(p)) * 0.03}
+        return {"legL": (42 * s, 42 * max(0.0, -math.sin(p - 0.7))), "legR": (-42 * s, 42 * max(0.0, math.sin(p - 0.7))),
+                "armL": (-35 * s, 60), "armR": (35 * s, 60), "lean": 18, "bounce": -abs(math.sin(p)) * 0.03}
     if action == "point":
         bob = math.sin(t * 3) * 0.004
         return {"legL": (6, 4), "legR": (-6, 4), "armL": (10, 14), "armR": (58, 26), "lean": 4, "bounce": bob}
@@ -260,6 +260,8 @@ def draw_roblox_v2(img: Image.Image, cx: float, ground_y: float, h: float, pose:
 
 
 def _draw_greenhat(img: Image.Image, cx: float, ground_y: float, h: float, pose: dict, face: str = "smile") -> None:
+    _draw_anime_reflected(img, cx, ground_y, h, pose, face=face, outfit="school", hair="blonde")
+    return
     """Green Hat Kid: lime alien beanie (antenna + three eyes), lime tee, black pants, peach-yellow skin."""
     d = ImageDraw.Draw(img, "RGBA")
     ink = (22, 20, 28)
@@ -904,57 +906,92 @@ _HAIR = {
 }
 
 
-def _hair_spikes(d, hx, top_y, s, hair, back=False):
-    base, dark, light = _HAIR.get(hair, _HAIR["silver"])
+def _strand_curve(d, p0, p1, p2, r0, color, steps=14):
+    """One tapered curved hair strand: thick line segments + round caps along
+    a quadratic bezier (continuous molded strand, no beads, no outline)."""
+    pts = []
+    for i in range(steps + 1):
+        t = i / steps
+        mt = 1.0 - t
+        pts.append((mt * mt * p0[0] + 2 * mt * t * p1[0] + t * t * p2[0],
+                    mt * mt * p0[1] + 2 * mt * t * p1[1] + t * t * p2[1],
+                    max(1.2, r0 * (1.0 - 0.78 * t))))
+    for (x1, y1, r1), (x2, y2, _r2) in zip(pts, pts[1:]):
+        d.line([(x1, y1), (x2, y2)], fill=color, width=max(2, int(2 * r1)), joint="curve")
+    for x, y, r in pts:
+        d.ellipse([x - r, y - r, x + r, y + r], fill=color)
+
+
+def _hair_spikes(d, hx, top_y, s, hair, back=False, outfit=None):
+    """Curved-strand hair (viral molded-hair look): swept strands behind the
+    cube, soft fringe + side strands in front. Mom (outfit='mom') gets long
+    straight chestnut hair down both sides instead of any spikes."""
+    base, dark, light = _HAIR.get(hair, _HAIR["blonde"])
+    base_a, dark_a = base + (255,), dark + (255,)
+    if outfit == "mom":
+        if back:
+            # long hair mass behind the cube, down past the shoulders
+            for _sgn in (-1, 1):
+                d.polygon([(hx + _sgn * s * 0.56, top_y + s * 0.02), (hx + _sgn * s * 0.30, top_y + s * 0.02),
+                           (hx + _sgn * s * 0.36, top_y + s * 1.30), (hx + _sgn * s * 0.54, top_y + s * 1.56)],
+                          fill=base_a)
+            for sgn in (-1, 1):
+                for k in range(4):
+                    off = 0.34 + k * 0.08
+                    _strand_curve(d,
+                                  (hx + sgn * off * s, top_y + s * 0.06),
+                                  (hx + sgn * (off + 0.10) * s, top_y + s * 0.85),
+                                  (hx + sgn * (off + 0.04) * s, top_y + s * 1.58),
+                                  s * 0.05, base_a if k % 2 == 0 else dark_a)
+        else:
+            # soft bangs: short curved strands, tips just above the brows
+            for k in range(9):
+                u = (k + 0.5) / 9
+                bx = hx - s * 0.46 + u * s * 0.92
+                tipx = bx + (u - 0.5) * s * 0.50
+                tipy = top_y + s * (0.32 + 0.06 * ((k * 31) % 3) / 2)
+                _strand_curve(d, (bx, top_y + s * 0.02),
+                              (bx + (tipx - bx) * 0.3, top_y + s * 0.20), (tipx, tipy),
+                              s * 0.052, base_a if k % 2 == 0 else dark_a)
+        return
     if back:
-        # big spiky volume all around the head (viral silhouette): long spikes on top,
-        # long strands hanging at the sides, base color with a darker shade sliver each
-        for ang in range(-170, 171, 18):
+        # swept curved strands: rise up and out, tips droop (fluffy volume,
+        # alternating base/dark tones, NO black outline -> no porcupine look)
+        for ang in range(-160, 161, 14):
             a = math.radians(ang)
-            ln = 0.82 + 0.58 * abs(math.cos(a)) + 0.10 * ((abs(ang) * 7) % 3) / 2
-            wd = 0.27
-            bx = hx + math.sin(a) * s * 0.28
-            by = top_y + s * 0.12
-            tx = hx + math.sin(a) * s * ln
-            ty = top_y - math.cos(a) * s * ln * 0.9
-            px, py = math.cos(a) * s * wd, math.sin(a) * s * wd
-            d.polygon([(bx - px, by - py), (bx + px, by + py), (tx, ty)],
-                      fill=base + (255,), outline=(30, 26, 34, 255))
-            # shade sliver along one edge of the spike
-            mx2 = (bx + tx) / 2 + px * 0.35
-            my2 = (by + ty) / 2 + py * 0.35
-            d.polygon([(bx + px * 0.2, by + py * 0.2), (tx, ty), (mx2, my2)],
-                      fill=dark + (255,))
+            ln = 0.52 + 0.34 * abs(math.cos(a)) + 0.05 * ((abs(ang) * 7) % 3) / 2
+            bx = hx + math.sin(a) * s * 0.26
+            by = top_y + s * 0.10
+            cx_ = hx + math.sin(a) * s * ln * 0.88
+            cy_ = top_y - math.cos(a) * s * ln * 0.98 + s * 0.06
+            tx = hx + math.sin(a) * s * ln * 1.04 + math.cos(a) * s * 0.10
+            ty = top_y - math.cos(a) * s * ln * 0.70 + s * 0.18
+            col = base_a if ((ang // 20) % 2 == 0) else dark_a
+            _strand_curve(d, (bx, by), (cx_, cy_), (tx, ty), s * 0.09, col)
     else:
-        # side strands hanging beside the face (reference hair volume)
+        # side strands hanging beside the face
         for sgn in (-1, 1):
-            sx = hx + sgn * s * 0.46
-            d.polygon([(sx - s * 0.09, top_y + s * 0.02), (sx + s * 0.09, top_y + s * 0.02),
-                       (sx + sgn * s * 0.05, top_y + s * 0.62)], fill=base + (255,), outline=(30, 26, 34, 200))
-            d.polygon([(sx - s * 0.05, top_y + s * 0.05), (sx + s * 0.05, top_y + s * 0.05),
-                       (sx - sgn * s * 0.02, top_y + s * 0.48)], fill=dark + (255,))
-        # fringe spikes across the forehead
-        n = 9
-        for k in range(n):
-            u = (k + 0.5) / n
-            bx = hx - s * 0.5 + u * s
-            tipx = bx + (0.5 - u) * s * 0.10
-            tipy = top_y + s * (0.30 + 0.10 * ((k * 37) % 3) / 2)
-            w = s * 0.085
-            d.polygon([(bx - w, top_y + s * 0.02), (bx + w, top_y + s * 0.02), (tipx, tipy)],
-                      fill=base + (255,), outline=(30, 26, 34, 200))
+            for k in range(3):
+                off = 0.40 + k * 0.07
+                _strand_curve(d,
+                              (hx + sgn * off * s, top_y + s * 0.04),
+                              (hx + sgn * (off + 0.07) * s, top_y + s * 0.36),
+                              (hx + sgn * (off + 0.01) * s, top_y + s * (0.60 + k * 0.06)),
+                              s * 0.052, base_a if k % 2 == 0 else dark_a)
+        # fringe: curved chunks over the forehead, tips above the brows
+        for k in range(11):
+            u = (k + 0.5) / 11
+            bx = hx - s * 0.48 + u * s * 0.96
+            tipx = bx + (u - 0.5) * s * 0.50
+            tipy = top_y + s * (0.30 + 0.08 * ((k * 37) % 3) / 2)
+            _strand_curve(d, (bx, top_y + s * 0.02),
+                          (bx + (tipx - bx) * 0.3, top_y + s * 0.20), (tipx, tipy),
+                          s * 0.046, base_a if k % 2 == 0 else dark_a)
         # highlight strands
         for k in range(3):
             x0 = hx - s * 0.28 + k * s * 0.26
-            d.line([(x0, top_y + s * 0.02), (x0 + s * 0.05, top_y + s * 0.20)],
-                   fill=light + (220,), width=max(2, int(s * 0.03)))
-        # hair texture: thin strand lines in a base/dark mix tone (not a black band)
-        _mix = tuple((base[i] + dark[i]) // 2 for i in range(3))
-        for k in range(7):
-            x0 = hx - s * 0.42 + k * s * 0.14
-            ln = s * (0.15 + 0.045 * ((k * 29) % 3))
-            d.line([(x0, top_y + s * 0.03), (x0 + s * 0.018, top_y + ln)],
-                   fill=_mix + (255,), width=max(1, int(s * 0.010)))
+            _strand_curve(d, (x0, top_y + s * 0.02), (x0 + s * 0.02, top_y + s * 0.12),
+                          (x0 + s * 0.05, top_y + s * 0.22), max(2, int(s * 0.02)), light + (220,))
 
 
 def _draw_anime_reflected(frame: Image.Image, cx: float, gy: float, h: float, pose: dict,
@@ -978,7 +1015,7 @@ def _draw_anime_reflected(frame: Image.Image, cx: float, gy: float, h: float, po
 
 
 def draw_robo_anime(img: Image.Image, cx: float, ground_y: float, h: float, pose: dict,
-                    face: str = "smile", outfit: str = "school", hair: str = "silver") -> None:
+                    face: str = "smile", outfit: str = "school", hair: str = "blonde") -> None:
     """Cinematic blocky character: cube body + anime eyes + spiky hair + outfit detail.
     All original drawn shapes (no Roblox meshes/assets)."""
     d = ImageDraw.Draw(img, "RGBA")
@@ -1095,23 +1132,17 @@ def draw_robo_anime(img: Image.Image, cx: float, ground_y: float, h: float, pose
     # head cube
     s = 0.225 * h
     hx, hy = j["head"]
-    ox, oy = s * 0.32, -s * 0.32
+    ox, oy = s * 0.20, -s * 0.20
     top_y = hy - s / 2
     # back hair spikes behind cube
-    _hair_spikes(d, hx, top_y, s, hair, back=True)
+    _hair_spikes(d, hx, top_y, s, hair, back=True, outfit=outfit)
     # cube top + side + front
     d.polygon([(hx - s / 2, top_y), (hx - s / 2 + ox, top_y + oy),
-               (hx + s / 2 + ox, top_y + oy), (hx + s / 2, top_y)], fill=_HAIR.get(hair, _HAIR["silver"])[1] + (255,))
+               (hx + s / 2 + ox, top_y + oy), (hx + s / 2, top_y)], fill=_HAIR.get(hair, _HAIR["blonde"])[0] + (255,))
     d.polygon([(hx + s / 2, top_y), (hx + s / 2 + ox, top_y + oy),
                (hx + s / 2 + ox, hy + s / 2 + oy), (hx + s / 2, hy + s / 2)], fill=skin_d + (255,))
     d.rectangle([hx - s / 2, top_y, hx + s / 2, hy + s / 2], fill=skin + (255,))
-    # mom hairnet over the back/top hair
-    if outfit == "mom":
-        d.arc([hx - s * 0.62, top_y - s * 0.28, hx + s * 0.62, top_y + s * 0.55], 180, 360,
-              fill=(235, 235, 240, 200), width=max(2, int(s * 0.05)))
-        for k in range(-3, 4):
-            d.line([(hx + k * s * 0.16, top_y - s * 0.18), (hx + k * s * 0.10, top_y + s * 0.10)],
-                   fill=(235, 235, 240, 150), width=1)
+    # mom long hair is handled inside _hair_spikes(outfit="mom")
     if outfit == "demon":  # little horns on the cube head corners
         for sgn in (-1, 1):
             bx = hx + sgn * s * 0.36
@@ -1120,8 +1151,8 @@ def draw_robo_anime(img: Image.Image, cx: float, ground_y: float, h: float, pose
             d.polygon([(bx - s * 0.09, top_y + s * 0.04), (bx + s * 0.09, top_y + s * 0.04), (tipx, tipy)],
                       fill=(232, 220, 200, 255), outline=ink + (255,))
     # fringe
-    _hair_spikes(d, hx, top_y, s, hair, back=False)
-    d.rectangle([hx - s / 2, top_y, hx + s / 2, hy + s / 2], outline=ink + (255,), width=max(2, int(h * 0.006)))
+    _hair_spikes(d, hx, top_y, s, hair, back=False, outfit=outfit)
+    d.rectangle([hx - s / 2, top_y, hx + s / 2, hy + s / 2], outline=skin_d + (255,), width=max(1, int(h * 0.0035)))
     # warm rim light on the right edge of the head cube
     d.line([(hx + s * 0.50, top_y + s * 0.08), (hx + s * 0.50, hy + s * 0.40)],
            fill=(255, 232, 185, 130), width=max(2, int(s * 0.028)))
@@ -1330,25 +1361,25 @@ def _story_outfit(sentence: str) -> tuple[str, str]:
         return "guard", "grey"
     if re.search(r"deliver|food|rain|bicycle|bike|rider", t):
         return "delivery", "dark"
-    return "school", "silver"
+    return "school", "blonde"
 
 
 def _cast_for(sentence: str):
     t = (sentence or "").lower()
     if re.search(r"demon|devil|gremlin|monster|curse|cursed|whispering voice|dark figure|horns", t):
         return [
-            {"x": 0.34, "gy": 0.905, "h": 0.56, "outfit": "school", "hair": "silver", "face": "shock", "action": "idle", "flip": False},
+            {"x": 0.34, "gy": 0.905, "h": 0.56, "outfit": "school", "hair": "blonde", "face": "shock", "action": "idle", "flip": False},
             {"x": 0.68, "gy": 0.880, "h": 0.58, "outfit": "demon", "hair": "silver", "face": "smug", "action": "point", "flip": True},
         ]
     if re.search(r"bullies|bully|three boys|older boys|boys|laughed|mocked|pushed|shoved|hit him|punched|beat", t):
         return [
-            {"x": 0.50, "gy": 0.905, "h": 0.56, "outfit": "school", "hair": "silver", "face": "sad", "action": "idle", "flip": False},
+            {"x": 0.50, "gy": 0.905, "h": 0.56, "outfit": "school", "hair": "blonde", "face": "sad", "action": "idle", "flip": False},
             {"x": 0.235, "gy": 0.835, "h": 0.48, "outfit": "bully", "hair": "orange", "face": "smug", "action": "point", "flip": True},
             {"x": 0.765, "gy": 0.835, "h": 0.48, "outfit": "bully", "hair": "dark", "face": "smug", "action": "point", "flip": False},
         ]
     if re.search(r"mom|mother|mama|mummy", t):
         return [
-            {"x": 0.33, "gy": 0.905, "h": 0.56, "outfit": "school", "hair": "silver", "face": "sad", "action": "idle", "flip": False},
+            {"x": 0.33, "gy": 0.905, "h": 0.56, "outfit": "school", "hair": "blonde", "face": "sad", "action": "idle", "flip": False},
             {"x": 0.69, "gy": 0.885, "h": 0.58, "outfit": "mom", "hair": "brown", "face": "sad", "action": "idle", "flip": True},
         ]
     return None
@@ -1651,38 +1682,38 @@ def render_frames(scenes: list[dict], out_dir: Path, size=(540, 960), fps: int =
                         used_blender = False
                         if sc.get("use_blender"):
                             used_blender = bool(_draw_blender_actor(frame, mx, mgy, mh, mpose, m.get("face", "smile"),
-                                                                    m.get("outfit", "school"), m.get("hair", "silver"),
+                                                                    m.get("outfit", "school"), m.get("hair", "blonde"),
                                                                     m.get("action", "idle"), lt + mi * 0.2))
                         if not used_blender:
                             if m.get("outfit") == "greenhat":
                                 _draw_greenhat(frame, mx, mgy, mh, mpose, face=m.get("face", "smile"))
                             else:
                                 _draw_anime_reflected(frame, mx, mgy, mh, mpose, m.get("face", "smile"),
-                                                      m.get("outfit", "school"), m.get("hair", "silver"))
+                                                      m.get("outfit", "school"), m.get("hair", "blonde"))
                 elif sc.get("framing") == "closeup":
                     used_blender = False
                     if sc.get("use_blender"):
                         used_blender = bool(_draw_blender_actor(frame, cx, gy + h * 0.30, h * 1.55, pose, sc.get("face", "smile"),
-                                                                sc.get("outfit", "school"), sc.get("hair", "silver"),
+                                                                sc.get("outfit", "school"), sc.get("hair", "blonde"),
                                                                 sc.get("action", "idle"), lt))
                     if not used_blender:
                         if sc.get("outfit") == "greenhat":
                             _draw_greenhat(frame, cx, gy + h * 0.30, h * 1.55, pose, face=sc.get("face", "smile"))
                         else:
                             _draw_anime_reflected(frame, cx, gy + h * 0.30, h * 1.55, pose, sc.get("face", "smile"),
-                                                  sc.get("outfit", "school"), sc.get("hair", "silver"))
+                                                  sc.get("outfit", "school"), sc.get("hair", "blonde"))
                 else:
                     used_blender = False
                     if sc.get("use_blender"):
                         used_blender = bool(_draw_blender_actor(frame, cx, gy, h, pose, sc.get("face", "smile"),
-                                                                sc.get("outfit", "school"), sc.get("hair", "silver"),
+                                                                sc.get("outfit", "school"), sc.get("hair", "blonde"),
                                                                 sc.get("action", "idle"), lt))
                     if not used_blender:
                         if sc.get("outfit") == "greenhat":
                             _draw_greenhat(frame, cx, gy, h, pose, face=sc.get("face", "smile"))
                         else:
                             _draw_anime_reflected(frame, cx, gy, h, pose, sc.get("face", "smile"),
-                                                  sc.get("outfit", "school"), sc.get("hair", "silver"))
+                                                  sc.get("outfit", "school"), sc.get("hair", "blonde"))
             else:
                 draw_stickman(frame, cx, gy, h, pose, face=sc.get("face", "smile"))
             if sc.get("fx"):
@@ -1752,7 +1783,7 @@ def render_stickman_video(script: str, title: str, fmt: str, voice: str, kind: s
     town_actions = ["point", "walk", "idle", "point", "run", "jump", "dance"]
     # Per-video hero look: same story character keeps ONE hairstyle, but it
     # changes video-to-video (hash of the title) so uploads never all look alike.
-    _hero_hairs = ["silver", "dark", "orange", "brown", "blonde"]
+    _hero_hairs = ["blonde", "blonde", "brown", "dark", "orange"]
     hero_hair = _hero_hairs[int(hashlib.sha256((title or "hero").encode()).hexdigest()[:8], 16) % len(_hero_hairs)]
     # Per-video hero outfit: clothes change every upload (hash of title, stable within the video)
     _hero_outfits = ["school", "casual", "varsity", "sport", "denim"]

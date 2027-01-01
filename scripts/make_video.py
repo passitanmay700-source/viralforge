@@ -80,7 +80,7 @@ def _elevenlabs_tts(text: str, dest) -> bool:
     return True
 
 
-def tts_save(text: str, voice: str, dest, rate: str = "-10%", fmt: str | None = None) -> None:
+def tts_save(text: str, voice: str, dest, rate: str = "+35%", fmt: str | None = None) -> None:
     """ElevenLabs if configured for this format, else edge-tts with retries.
 
     ELEVENLABS_FORMATS (default 'shorts') limits premium voice to those formats
@@ -358,7 +358,7 @@ def _best_hook_line(title: str) -> str:
 def template_script(topic: dict, fmt: str = "shorts", topics: list[dict] | None = None) -> str:
     if topic.get("town"):
         # "In This Town" episode: beat 1 is the rule hook itself, then world/different/conflict/climax/twist
-        beats = [_punct(s) for s in sentences(topic.get("summary", "")) if len(s) >= 30]
+        beats = [_punct(s) for s in sentences(topic.get("summary", "")) if len(s) >= 12]
         return " ".join(beats)
     if topic.get("story_premise"):
         # Original first-person story: title hook -> setting -> escalation beats -> twist (summary sentences)

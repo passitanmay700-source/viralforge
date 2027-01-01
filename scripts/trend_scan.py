@@ -455,31 +455,54 @@ def pick_underdog_topic(seed_offset: int = 0) -> dict:
 
 
 def pick_town_topic(seed_offset: int = 0) -> dict:
-    """One 'In This Town' episode premise: hook rule -> world examples -> narrator twist ->
-    conflict -> climax -> heart ending. Deterministic rotation by date + seed_offset."""
+    """One 'In This Town' / 'In This World' episode, written by script_writer
+    (eleven-beat skill structure: rule -> trouble ~35% -> idea ~64% -> turn
+    ~74% -> new normal, ~264 words for a 60 s Short). Every third episode
+    seed is a World episode. Falls back to the legacy beat lists on error.
+    Deterministic rotation by date + seed_offset."""
     from datetime import date as _date
     n = _date.today().toordinal() + seed_offset * 7
-    rule, ex1, ex2, diff, conflict, climax, twist = _TOWN_RULES[n % len(_TOWN_RULES)]
-    emoji = _TOWN_EMOJIS[n % len(_TOWN_EMOJIS)]
-    title = f"In this town, {rule} {emoji}"
-    beats = [
-        f"In this town, {rule}.",
-        ex1,
-        ex2,
-        diff,
-        conflict,
-        climax,
-        twist,
-    ]
-    return {
-        "title": title,
-        "summary": " ".join(beats),
-        "link": "",
-        "query": "town story",
-        "story_premise": rule,
-        "town": True,
-        "source_domain": "original story",
-    }
+    try:
+        from script_writer import PREMISES, write_script
+        world = "world" if (n // 7) % 3 == 2 else "town"
+        pool = PREMISES[world]
+        premise = pool[n % len(pool)]
+        out = write_script(premise, seconds=60, world=world, seed=seed_offset)
+        emoji = _TOWN_EMOJIS[n % len(_TOWN_EMOJIS)]
+        return {
+            "title": out["title"] + f" {emoji}",
+            "summary": out["script"],
+            "link": "",
+            "query": "town story" if world == "town" else "world story",
+            "story_premise": premise["rule"],
+            "town": True,
+            "world": world == "world",
+            "twist_kind": out["twist_kind"],
+            "script_check": out["check"],
+            "source_domain": "original story",
+        }
+    except Exception:
+        rule, ex1, ex2, diff, conflict, climax, twist = _TOWN_RULES[n % len(_TOWN_RULES)]
+        emoji = _TOWN_EMOJIS[n % len(_TOWN_EMOJIS)]
+        title = f"In this town, {rule} {emoji}"
+        beats = [
+            f"In this town, {rule}.",
+            ex1,
+            ex2,
+            diff,
+            conflict,
+            climax,
+            twist,
+        ]
+        return {
+            "title": title,
+            "summary": " ".join(beats),
+            "link": "",
+            "query": "town story",
+            "story_premise": rule,
+            "town": True,
+            "source_domain": "original story",
+        }
 
 
 # Re-export the cinematic Roblox horror story picker so callers can import it from trend_scan too
