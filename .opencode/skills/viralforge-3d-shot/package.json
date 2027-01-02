@@ -1,0 +1,16 @@
+{
+  "name": "viralforge-3d-shot",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Original ViralForge skill: one-sentence cinematic 3D shots drawn entirely in code (three.js). No video model, no external models or textures.",
+  "scripts": {
+    "stills": "node render.mjs --stills",
+    "video": "node render.mjs --video"
+  },
+  "dependencies": {
+    "puppeteer-core": "25.19.0",
+    "three": "0.185.1"
+  },
+  "devDependencies": {}
+}
