@@ -38,6 +38,12 @@ def make_mat(name, color, rough=0.5, metal=0.0, spec=0.5, emission=None,
         m.use_nodes = True
         nt = m.node_tree
     bsdf = nt.nodes.get("Principled BSDF")
+    if bsdf is None:
+        m.use_nodes = True
+        nt = m.node_tree
+        bsdf = nt.nodes.get("Principled BSDF") if nt is not None else None
+    if bsdf is None:
+        raise RuntimeError(f"Principled BSDF node missing for material {name!r}")
     bsdf.inputs["Base Color"].default_value = color
     bsdf.inputs["Roughness"].default_value = rough
     bsdf.inputs["Metallic"].default_value = metal
@@ -221,6 +227,78 @@ PRESETS = {
         "hair_style": "short", "eye": "#050505", "eye_glow": 0.0, "hat": None,
         "scale": 1.12, "blush": False, "smiler": True,
     },
+    # ---- Original Marvel-universe inspired armored / hero archetypes ----
+    "iron_hero": {
+        "skin": "#e8b88f", "shirt": "#9e141b", "torso_style": "armor", "accent": "#d9a441",
+        "metal_color": "#e0b252", "pants": "#8f1118", "shoes": "#6f0d12", "sole": "#3a080b",
+        "hair": "#2b1d14", "hair_style": "short", "eye": "#3a6ea5", "hat": None,
+        "scale": 1.02, "blush": False, "armored": True, "helmet": "iron",
+        "glow_color": "#5ce8ff", "reactor": True,
+    },
+    "doom_lord": {
+        "skin": "#c9a582", "shirt": "#1d4d2b", "torso_style": "armor", "accent": "#3f7a44",
+        "metal_color": "#b8c0cc", "pants": "#173b22", "shoes": "#2a2d34", "sole": "#14161a",
+        "hair": None, "hair_style": "none", "eye": "#7cff6b", "eye_glow": 6.0, "hat": None,
+        "scale": 1.14, "blush": False, "armored": True, "helmet": "doom", "hood": "#235c33",
+        "cape": True, "cape_color": "#2a6b3c", "reactor": False, "glow_color": "#7cff6b",
+    },
+    "thunder_hero": {
+        "skin": "#f0c7a0", "shirt": "#263b63", "torso_style": "armor", "accent": "#cfd6e2",
+        "metal_color": "#d5dbe6", "pants": "#1e2f50", "shoes": "#2b2d33", "sole": "#121317",
+        "hair": "#e3c063", "hair_style": "messy", "eye": "#4db6ff", "hat": None,
+        "scale": 1.12, "blush": False, "armored": True, "helmet": None,
+        "cape": True, "cape_color": "#b31b22", "prop_r": "hammer", "glow_color": "#9be8ff",
+    },
+    "star_hero": {
+        "skin": "#e5b28a", "shirt": "#1e3a6e", "torso_style": "armor", "accent": "#e8ecf4",
+        "metal_color": "#cfd6e2", "pants": "#1b3260", "shoes": "#8f1820", "sole": "#3b0a0e",
+        "hair": "#5a3a22", "hair_style": "short", "eye": "#3b6f8f", "hat": None,
+        "scale": 1.06, "blush": False, "armored": True, "helmet": None,
+        "prop_l": "shield", "star_chest": True, "glow_color": "#8fd0ff",
+    },
+    "sorc_hero": {
+        "skin": "#e0aa82", "shirt": "#1c2a52", "torso_style": "robe", "accent": "#c89b3c",
+        "metal_color": "#d9b256", "pants": "#16203e", "shoes": "#2c1d14", "sole": "#140e09",
+        "hair": "#2a1c14", "hair_style": "short", "eye": "#3c7a4a", "hat": None,
+        "scale": 1.02, "blush": False, "cape": True, "cape_color": "#b3242a", "collar": True,
+        "glow_color": "#ffb84d",
+    },
+    "titan_villain": {
+        "skin": "#8b5fbf", "shirt": "#2a3f8f", "torso_style": "armor", "accent": "#d9a441",
+        "metal_color": "#e0b252", "pants": "#23357a", "shoes": "#d9a441", "sole": "#6e4d17",
+        "hair": None, "hair_style": "none", "eye": "#ffffff", "eye_glow": 3.0, "hat": None,
+        "scale": 1.32, "blush": False, "armored": True, "helmet": None, "chin": True,
+        "glow_color": "#c07aff",
+    },
+    "spider_hero": {
+        "skin": "#c8232c", "shirt": "#c8232c", "torso_style": "suit", "accent": "#1d2d50",
+        "metal_color": "#1d2d50", "pants": "#1d2d50", "shoes": "#c8232c", "sole": "#7d1218",
+        "hair": None, "hair_style": "none", "eye": "#ffffff", "hat": None,
+        "scale": 1.0, "blush": False, "armored": False, "helmet": "spider",
+        "glow_color": "#ffffff",
+    },
+    "loki_variant": {
+        "skin": "#ecc7a8", "shirt": "#1d5a32", "torso_style": "armor", "accent": "#d9b13b",
+        "metal_color": "#e0b84a", "pants": "#173d25", "shoes": "#23252c", "sole": "#101115",
+        "hair": "#2b1d12", "hair_style": "short", "eye": "#4fae58", "hat": None,
+        "scale": 1.06, "blush": False, "armored": True, "helmet": None,
+        "cape": True, "cape_color": "#236b3b", "horns": True, "glow_color": "#8dff70",
+    },
+    "witch_hero": {
+        "skin": "#e8b294", "shirt": "#9e1428", "torso_style": "suit", "accent": "#c82038",
+        "metal_color": "#d9a441", "pants": "#4d0a14", "shoes": "#3d0810", "sole": "#1d0408",
+        "hair": "#7c2616", "hair_style": "short", "eye": "#d93b4b", "hat": None,
+        "scale": 1.02, "blush": False, "armored": False, "helmet": None,
+        "cape": True, "cape_color": "#a3182c", "collar": True, "circlet": True,
+        "glow_color": "#ff2e4d",
+    },
+    "panther_hero": {
+        "skin": "#2a1f1a", "shirt": "#151720", "torso_style": "suit", "accent": "#b8c4d8",
+        "metal_color": "#aab6c8", "pants": "#10121a", "shoes": "#12141c", "sole": "#07080c",
+        "hair": None, "hair_style": "none", "eye": "#d8f2ff", "hat": None,
+        "scale": 1.06, "blush": False, "armored": True, "helmet": "panther",
+        "glow_color": "#b8e8ff",
+    },
 }
 
 # Cache materials per preset key so we don't create duplicate materials per frame
@@ -228,16 +306,23 @@ _MAT_CACHE = {}
 
 
 def _preset_mats(preset_name):
+    if preset_name not in PRESETS:
+        raise ValueError(f"Unknown actor preset {preset_name!r}; known presets: {sorted(PRESETS)}")
     key = ("preset", preset_name)
     if key in _MAT_CACHE:
         return _MAT_CACHE[key]
-    p = PRESETS.get(preset_name, PRESETS["alex"])
+    p = PRESETS[preset_name]
     is_ent = p.get("entity", False)
     skin = make_mat(f"{preset_name}_skin", hex_rgba(p["skin"]),
                     rough=0.42 if not is_ent else 0.18, spec=0.45, subsurface=0.0 if is_ent else 0.10, coat=0.35 if is_ent else 0.05)
-    shirt = make_mat(f"{preset_name}_shirt", hex_rgba(p["shirt"]), rough=0.72, sheen=0.35)
-    pants = make_mat(f"{preset_name}_pants", hex_rgba(p["pants"]), rough=0.78, sheen=0.2)
-    accent = make_mat(f"{preset_name}_accent", hex_rgba(p["accent"]), rough=0.68, sheen=0.25)
+    armored = bool(p.get("armored"))
+    shirt = make_mat(f"{preset_name}_shirt", hex_rgba(p["shirt"]),
+                     rough=0.30 if armored else 0.72, metal=0.55 if armored else 0.0,
+                     coat=0.35 if armored else 0.0, sheen=0.0 if armored else 0.35)
+    pants = make_mat(f"{preset_name}_pants", hex_rgba(p["pants"]),
+                     rough=0.34 if armored else 0.78, metal=0.45 if armored else 0.0, sheen=0.2)
+    accent = make_mat(f"{preset_name}_accent", hex_rgba(p["accent"]),
+                      rough=0.28 if armored else 0.68, metal=0.65 if armored else 0.0, sheen=0.0 if armored else 0.25)
     shoes = make_mat(f"{preset_name}_shoes", hex_rgba(p["shoes"]), rough=0.4, coat=0.2)
     sole = make_mat(f"{preset_name}_sole", hex_rgba(p["sole"]), rough=0.6)
     hair = make_mat(f"{preset_name}_hair", hex_rgba(p["hair"]), rough=0.38, coat=0.25) if p.get("hair") else None
@@ -259,7 +344,13 @@ def _preset_mats(preset_name):
     teeth = make_mat(f"{preset_name}_teeth", (0.96, 0.95, 0.9, 1), rough=0.25,
                      emission=(1, 1, 1, 1) if p.get("smiler") else None, emission_strength=0.4 if p.get("smiler") else 0)
     blush = make_mat(f"{preset_name}_blush", hex_rgba("#e88989"), rough=0.7)
-    metal = make_mat(f"{preset_name}_zip", (0.55, 0.58, 0.62, 1), rough=0.3, metal=0.85)
+    metal = make_mat(f"{preset_name}_zip", hex_rgba(p["metal_color"]) if p.get("metal_color") else (0.55, 0.58, 0.62, 1),
+                     rough=0.24, metal=0.9)
+    gc = p.get("glow_color", "#5ce8ff")
+    glow = make_mat(f"{preset_name}_glow", hex_rgba(gc), rough=0.15,
+                    emission=hex_rgba(gc), emission_strength=14.0)
+    cape_m = make_mat(f"{preset_name}_cape", hex_rgba(p.get("cape_color", p["shirt"])), rough=0.78, sheen=0.35)
+    hood_m = make_mat(f"{preset_name}_hood", hex_rgba(p.get("hood", p["shirt"])), rough=0.8, sheen=0.3)
     tie_m = make_mat(f"{preset_name}_tie", hex_rgba(p.get("tie", "#c62828")), rough=0.5)
     hat_m = make_mat(f"{preset_name}_hat", hex_rgba(p.get("hat_color", "#6bc42a")), rough=0.6, sheen=0.3)
     glow_tip = make_mat(f"{preset_name}_tip", (0.35, 1.0, 0.25, 1), rough=0.2,
@@ -268,6 +359,8 @@ def _preset_mats(preset_name):
         "skin": skin, "shirt": shirt, "pants": pants, "accent": accent, "shoes": shoes, "sole": sole,
         "hair": hair, "eye": eye, "sclera": sclera, "catch": catch, "brow": brow, "mouth": mouth,
         "teeth": teeth, "blush": blush, "metal": metal, "tie": tie_m, "hat": hat_m, "glow_tip": glow_tip,
+        "glow": glow, "cape": cape_m, "hood": hood_m,
+        "dark": make_mat(f"{preset_name}_dark", (0.012, 0.012, 0.016, 1), rough=0.6),
     }
     _MAT_CACHE[key] = out
     return out
@@ -275,7 +368,9 @@ def _preset_mats(preset_name):
 
 def build_actor(actor_id, preset_name, coll, scale_override=None):
     """Build a rigged blocky character. Returns dict of pivots and mesh lists."""
-    p = PRESETS.get(preset_name, PRESETS["alex"])
+    if preset_name not in PRESETS:
+        raise ValueError(f"Unknown actor preset {preset_name!r}; known presets: {sorted(PRESETS)}")
+    p = PRESETS[preset_name]
     m = _preset_mats(preset_name)
     base_scale = scale_override if scale_override is not None else p.get("scale", 1.0)
 
@@ -315,6 +410,33 @@ def build_actor(actor_id, preset_name, coll, scale_override=None):
             track(add_box(f"{actor_id}_tail", (0.46, 0.12, 0.95), (sx, 0.31, -0.38), m["shirt"], bevel=0.03, coll=coll, parent=torso_p, rot=(-0.12, 0, 0)))
         # glowing chest sigil
         track(add_box(f"{actor_id}_gem", (0.18, 0.06, 0.18), (0, -0.31, 0.72), m["eye"], bevel=0.03, coll=coll, parent=torso_p, rot=(0, math.radians(45), 0)))
+    elif style == "armor":
+        # Chest cuirass, abdominal plates, shoulder pauldrons, collar ring & chest emblem
+        track(add_box(f"{actor_id}_cuirass", (1.16, 0.66, 0.56), (0, -0.02, 0.74), m["shirt"], bevel=0.09, coll=coll, parent=torso_p))
+        track(add_box(f"{actor_id}_abs", (1.00, 0.58, 0.42), (0, 0, 0.28), m["metal"], bevel=0.06, coll=coll, parent=torso_p))
+        for sx in (-0.64, 0.64):
+            track(add_box(f"{actor_id}_pauld_{sx}", (0.40, 0.54, 0.28), (sx, 0, 0.99), m["accent"] if p.get("helmet") != "doom" else m["metal"], bevel=0.08, coll=coll, parent=torso_p))
+        if p.get("reactor"):
+            track(add_cyl(f"{actor_id}_reactor_ring", 0.19, 0.06, (0, -0.34, 0.76), m["metal"], coll=coll, parent=torso_p, rot=(math.radians(90), 0, 0)))
+            track(add_cyl(f"{actor_id}_reactor_core", 0.13, 0.08, (0, -0.355, 0.76), m["glow"], coll=coll, parent=torso_p, rot=(math.radians(90), 0, 0)))
+        elif p.get("star_chest"):
+            track(add_cyl(f"{actor_id}_star_badge", 0.17, 0.05, (0, -0.34, 0.76), m["accent"], coll=coll, parent=torso_p, rot=(math.radians(90), 0, 0)))
+            track(add_box(f"{actor_id}_star_bar", (0.34, 0.04, 0.06), (0, -0.345, 0.76), m["shirt"], bevel=0.01, coll=coll, parent=torso_p, rot=(0, math.radians(45), 0)))
+            track(add_box(f"{actor_id}_star_bar2", (0.34, 0.04, 0.06), (0, -0.345, 0.76), m["shirt"], bevel=0.01, coll=coll, parent=torso_p, rot=(0, math.radians(-45), 0)))
+        else:
+            track(add_box(f"{actor_id}_chest_sig", (0.28, 0.05, 0.22), (0, -0.34, 0.76), m["accent"], bevel=0.03, coll=coll, parent=torso_p))
+        track(add_box(f"{actor_id}_belt", (1.06, 0.58, 0.11), (0, 0, 0.04), m["metal"], bevel=0.02, coll=coll, parent=torso_p))
+    elif style == "robe":
+        track(add_box(f"{actor_id}_robe", (1.10, 0.60, 1.20), (0, 0, 0.40), m["shirt"], bevel=0.06, coll=coll, parent=torso_p))
+        track(add_box(f"{actor_id}_sash", (1.12, 0.62, 0.14), (0, 0, 0.10), m["accent"], bevel=0.03, coll=coll, parent=torso_p))
+        track(add_box(f"{actor_id}_tabard", (0.36, 0.05, 0.96), (0, -0.30, 0.48), m["accent"], bevel=0.02, coll=coll, parent=torso_p))
+    elif style == "suit":
+        # Spider-inspired suit: chest spider emblem + accent side panels
+        track(add_box(f"{actor_id}_sp_body", (0.12, 0.05, 0.30), (0, -0.28, 0.68), m["pants"], bevel=0.02, coll=coll, parent=torso_p))
+        for sx in (-0.16, 0.16):
+            track(add_box(f"{actor_id}_sp_leg_{sx}", (0.22, 0.04, 0.05), (sx, -0.28, 0.72), m["pants"], bevel=0.01, coll=coll, parent=torso_p, rot=(0, sx * 2.2, 0)))
+            track(add_box(f"{actor_id}_sp_leg2_{sx}", (0.22, 0.04, 0.05), (sx, -0.28, 0.62), m["pants"], bevel=0.01, coll=coll, parent=torso_p, rot=(0, -sx * 2.2, 0)))
+            track(add_box(f"{actor_id}_sidepanel_{sx}", (0.24, 0.56, 1.04), (sx * 2.4, 0, 0.53), m["accent"], bevel=0.04, coll=coll, parent=torso_p))
     else:
         track(add_box(f"{actor_id}_stripe", (1.05, 0.02, 0.16), (0, -0.268, 0.74), m["accent"], bevel=0.005, coll=coll, parent=torso_p))
         track(add_box(f"{actor_id}_emblem", (0.22, 0.03, 0.22), (0.26, -0.272, 0.72), m["skin"] if p.get("smiler") else m["accent"], bevel=0.06, coll=coll, parent=torso_p))
@@ -323,7 +445,7 @@ def build_actor(actor_id, preset_name, coll, scale_override=None):
     track(add_cyl(f"{actor_id}_neck", 0.16, 0.18, (0, 0, 1.10), m["skin"], coll=coll, parent=torso_p))
     track(add_box(f"{actor_id}_head", (0.88, 0.84, 0.86), (0, 0, 0.44), m["skin"], bevel=0.13, coll=coll, parent=head_p))
 
-    face = {"brows": [], "lids": [], "mouth": None, "teeth": None, "eyes": []}
+    face = {"brows": [], "lids": [], "mouth": None, "teeth": None, "eyes": [], "mask_eyes": []}
     for side, sx in (("l", -0.19), ("r", 0.19)):
         ew = track(add_sphere(f"{actor_id}_sclera_{side}", 0.105, (sx, -0.405, 0.51), m["sclera"], scale=(1.0, 0.42, 1.18), coll=coll, parent=head_p))
         eb = track(add_sphere(f"{actor_id}_eye_{side}", 0.078, (sx, -0.43, 0.51), m["eye"], scale=(1.0, 0.45, 1.2), coll=coll, parent=head_p))
@@ -353,7 +475,7 @@ def build_actor(actor_id, preset_name, coll, scale_override=None):
         track(add_cyl(f"{actor_id}_cap", 0.50, 0.22, (0, 0, 0.82), m["hat"], coll=coll, parent=head_p))
         track(add_box(f"{actor_id}_brim", (0.62, 0.36, 0.05), (0, -0.48, 0.74), m["hat"], bevel=0.02, coll=coll, parent=head_p))
     else:
-        hs = p.get("hair_style", "none")
+        hs = "none" if p.get("helmet") in ("iron", "doom", "spider", "panther") else p.get("hair_style", "none")
         hm = m["hair"]
         if hm is not None and hs != "none":
             track(add_box(f"{actor_id}_hairbase", (0.95, 0.92, 0.30), (0, 0.02, 0.83), hm, bevel=0.11, coll=coll, parent=head_p))
@@ -384,7 +506,10 @@ def build_actor(actor_id, preset_name, coll, scale_override=None):
         limbs[f"arm_{side}"] = ap
         track(add_box(f"{actor_id}_arm_{side}", (0.38, 0.38, 0.92), (0, 0, -0.44), m["shirt"], bevel=0.06, coll=coll, parent=ap))
         track(add_box(f"{actor_id}_cuff_{side}", (0.39, 0.39, 0.10), (0, 0, -0.86), m["accent"], bevel=0.02, coll=coll, parent=ap))
-        hand = track(add_box(f"{actor_id}_hand_{side}", (0.35, 0.35, 0.26), (0, 0, -1.02), m["skin"], bevel=0.07, coll=coll, parent=ap))
+        hand_mat = m["shirt"] if p.get("helmet") in ("iron", "doom", "spider", "panther") else m["skin"]
+        hand = track(add_box(f"{actor_id}_hand_{side}", (0.35, 0.35, 0.26), (0, 0, -1.02), hand_mat, bevel=0.07, coll=coll, parent=ap))
+        if p.get("helmet") == "iron":
+            track(add_sphere(f"{actor_id}_repulsor_{side}", 0.075, (0, -0.02, -1.16), m["glow"], scale=(1, 1, 0.4), coll=coll, parent=ap, segments=12))
         if p.get("entity"):
             for fi, fx in enumerate((-0.10, 0.0, 0.10)):
                 track(add_cone(f"{actor_id}_claw_{side}_{fi}", 0.035, 0.008, 0.32, (fx, -0.02, -1.26), m["skin"], coll=coll, parent=ap))
@@ -396,8 +521,111 @@ def build_actor(actor_id, preset_name, coll, scale_override=None):
         track(add_box(f"{actor_id}_shoe_{side}", (0.47, 0.64, 0.20), (0, -0.07, -1.07), m["shoes"], bevel=0.05, coll=coll, parent=lp))
         track(add_box(f"{actor_id}_sole_{side}", (0.49, 0.66, 0.07), (0, -0.07, -1.15), m["sole"], bevel=0.02, coll=coll, parent=lp))
 
+    # ---- Helmet / faceplate / hood / cape / held props ----
+    pivots = [root, torso_p, head_p] + list(limbs.values())
+    faceplate_p = None
+    cape_p = None
+    prop_r = None
+    prop_l = None
+    helmet = p.get("helmet")
+
+    if helmet == "spider":
+        # Full red mask + large expressive white eye lenses on black rims
+        track(add_box(f"{actor_id}_mask_top", (0.92, 0.88, 0.20), (0, 0.0, 0.83), m["shirt"], bevel=0.08, coll=coll, parent=head_p))
+        for side, sx in (("l", -0.20), ("r", 0.20)):
+            ang = math.radians(14 if side == "l" else -14)
+            track(add_box(f"{actor_id}_eyerim_{side}", (0.31, 0.05, 0.22), (sx, -0.425, 0.52), m["pants"], bevel=0.03, coll=coll, parent=head_p, rot=(0, ang, 0)))
+            me = track(add_box(f"{actor_id}_maskeye_{side}", (0.25, 0.05, 0.16), (sx, -0.445, 0.52), m["glow"], bevel=0.03, coll=coll, parent=head_p, rot=(0, ang, 0)))
+            face["mask_eyes"].append(me)
+    elif helmet in ("iron", "doom"):
+        # Fixed helmet crown, back shell and side cheek plates around a hinged faceplate
+        shell_mat = m["shirt"] if helmet == "iron" else m["hood"]
+        plate_mat = m["accent"] if helmet == "iron" else m["metal"]
+        track(add_box(f"{actor_id}_hcrown", (1.02, 0.96, 0.18), (0, 0.01, 0.92), shell_mat, bevel=0.06, coll=coll, parent=head_p))
+        track(add_box(f"{actor_id}_hback", (1.02, 0.16, 0.88), (0, 0.42, 0.44), shell_mat, bevel=0.05, coll=coll, parent=head_p))
+        for sx in (-0.53, 0.53):
+            track(add_box(f"{actor_id}_hside_{sx}", (0.10, 0.88, 0.84), (sx, 0.02, 0.43), plate_mat, bevel=0.03, coll=coll, parent=head_p))
+        faceplate_p = add_empty(f"{actor_id}_faceplate_p", (0, -0.46, 0.90), coll, parent=head_p)
+        pivots.append(faceplate_p)
+        fp_box = track(add_box(f"{actor_id}_faceplate", (0.94, 0.10, 0.90), (0, -0.07, -0.45), plate_mat, bevel=0.05, coll=coll, parent=faceplate_p))
+        for side, sx in (("l", -0.19), ("r", 0.19)):
+            es = track(add_box(f"{actor_id}_fpeye_{side}", (0.21, 0.025, 0.045), (sx, -0.122, -0.37), m["glow"], bevel=0.008, coll=coll, parent=faceplate_p))
+            if helmet == "doom":
+                # Dark eye sockets for the masked tyrant look
+                es.data.materials.clear()
+                es.data.materials.append(m["dark"])
+        track(add_box(f"{actor_id}_fpmouth", (0.30, 0.025, 0.03), (0, -0.122, -0.68), m["dark"], bevel=0.005, coll=coll, parent=faceplate_p))
+        if helmet == "doom":
+            # Dark hood wrapping behind/sides over the helmet
+            track(add_sphere(f"{actor_id}_hood_dome", 0.64, (0, 0.12, 0.66), m["hood"], scale=(1.0, 1.05, 0.95), coll=coll, parent=head_p, segments=20))
+            # keep hood behind faceplate: shift hood back and cut nothing by placing faceplate outside it
+            hood_obj = bpy.data.objects[f"{actor_id}_hood_dome"]
+            hood_obj.location = (0, 0.22, 0.64)
+    elif helmet == "panther":
+        # Sleek full-head vibranium mask enclosing the face, glowing lenses and cat ears
+        track(add_box(f"{actor_id}_panther_shell", (0.96, 0.92, 0.92), (0, 0.01, 0.44), m["shirt"], bevel=0.12, coll=coll, parent=head_p))
+        for side, sx in (("l", -0.20), ("r", 0.20)):
+            ang = math.radians(18 if side == "l" else -18)
+            track(add_box(f"{actor_id}_p-rim_{side}", (0.33, 0.04, 0.16), (sx, -0.455, 0.53), m["metal"], bevel=0.025, coll=coll, parent=head_p, rot=(0, ang, 0)))
+            me = track(add_box(f"{actor_id}_p-lens_{side}", (0.27, 0.04, 0.09), (sx, -0.472, 0.53), m["glow"], bevel=0.02, coll=coll, parent=head_p, rot=(0, ang, 0)))
+            face["mask_eyes"].append(me)
+            track(add_cone(f"{actor_id}_pear_{side}", 0.15, 0.015, 0.36, (sx * 1.75, 0.04, 1.02), m["shirt"], coll=coll, parent=head_p, rot=(0, sx * 0.7, 0)))
+        track(add_box(f"{actor_id}_pmuzzle", (0.34, 0.05, 0.12), (0, -0.455, 0.22), m["metal"], bevel=0.03, coll=coll, parent=head_p))
+
+    if p.get("horns"):
+        # Gold trickster circlet + swept horns
+        track(add_box(f"{actor_id}_hircirclet", (0.92, 0.06, 0.09), (0, -0.43, 0.76), m["metal"], bevel=0.02, coll=coll, parent=head_p))
+        for side, sx in (("l", -1.0), ("r", 1.0)):
+            track(add_cone(f"{actor_id}_horn_base_{side}", 0.11, 0.07, 0.48, (sx * 0.50, -0.06, 0.94), m["metal"], coll=coll, parent=head_p,
+                           rot=(0, sx * 0.55, 0)))
+            track(add_cone(f"{actor_id}_horn_tip_{side}", 0.072, 0.008, 0.52, (sx * 0.70, -0.04, 1.32), m["metal"], coll=coll, parent=head_p,
+                           rot=(0, sx * 0.28, 0)))
+
+    if p.get("circlet"):
+        # Gold witch tiara / headpiece points across forehead
+        track(add_box(f"{actor_id}_tiara_band", (0.70, 0.06, 0.07), (0, -0.42, 0.78), m["metal"], bevel=0.02, coll=coll, parent=head_p))
+        for tx in (-0.22, 0.0, 0.22):
+            track(add_cone(f"{actor_id}_tiara_pt_{tx}", 0.055, 0.01, 0.22 if tx == 0 else 0.16, (tx, -0.43, 0.88), m["metal"], coll=coll, parent=head_p))
+
+    if p.get("hood") and helmet != "doom":
+        track(add_sphere(f"{actor_id}_hood_s", 0.58, (0, 0.14, 0.55), m["hood"], scale=(1.0, 1.0, 0.95), coll=coll, parent=head_p, segments=16))
+
+    if p.get("collar"):
+        # High flared sorcerer collar
+        for sx in (-0.40, 0.40):
+            track(add_box(f"{actor_id}_collar_{sx}", (0.10, 0.42, 0.56), (sx, 0.10, 1.22), m["cape"], bevel=0.03, coll=coll, parent=torso_p, rot=(0, sx * -0.6, 0)))
+        track(add_box(f"{actor_id}_collar_b", (0.84, 0.10, 0.56), (0, 0.30, 1.22), m["cape"], bevel=0.03, coll=coll, parent=torso_p))
+
+    if p.get("cape"):
+        cape_p = add_empty(f"{actor_id}_cape_p", (0, 0.33, 1.04), coll, parent=torso_p)
+        pivots.append(cape_p)
+        track(add_box(f"{actor_id}_cape_main", (1.08, 0.07, 1.92), (0, 0.06, -0.94), m["cape"], bevel=0.03, coll=coll, parent=cape_p))
+        track(add_box(f"{actor_id}_cape_clasp", (0.92, 0.10, 0.12), (0, -0.32, 1.02), m["metal"], bevel=0.03, coll=coll, parent=torso_p))
+
+    if p.get("chin"):
+        # Strong ridged chin for cosmic warlord
+        for cx in (-0.12, -0.04, 0.04, 0.12):
+            track(add_box(f"{actor_id}_chinr_{cx}", (0.03, 0.04, 0.16), (cx, -0.43, 0.16), m["skin"], bevel=0.01, coll=coll, parent=head_p))
+
+    if p.get("prop_r") == "hammer":
+        prop_r = add_empty(f"{actor_id}_prop_r_p", (0, -0.02, -1.04), coll, parent=limbs["arm_r"])
+        pivots.append(prop_r)
+        track(add_cyl(f"{actor_id}_hammer_handle", 0.045, 0.78, (0, 0, -0.22), m["pants"], coll=coll, parent=prop_r))
+        track(add_box(f"{actor_id}_hammer_head", (0.56, 0.30, 0.30), (0, 0, -0.66), m["metal"], bevel=0.04, coll=coll, parent=prop_r))
+        track(add_box(f"{actor_id}_hammer_cap", (0.14, 0.32, 0.32), (0, 0, -0.66), m["metal"], bevel=0.03, coll=coll, parent=prop_r))
+
+    if p.get("prop_l") == "shield":
+        prop_l = add_empty(f"{actor_id}_prop_l_p", (0, -0.24, -0.98), coll, parent=limbs["arm_l"])
+        pivots.append(prop_l)
+        track(add_cyl(f"{actor_id}_shield_rim", 0.64, 0.09, (0, 0, 0), m["metal"], coll=coll, parent=prop_l, rot=(math.radians(90), 0, 0), vertices=36))
+        track(add_cyl(f"{actor_id}_shield_red", 0.58, 0.10, (0, -0.01, 0), m["shirt"], coll=coll, parent=prop_l, rot=(math.radians(90), 0, 0), vertices=36))
+        track(add_cyl(f"{actor_id}_shield_white", 0.42, 0.11, (0, -0.015, 0), m["accent"], coll=coll, parent=prop_l, rot=(math.radians(90), 0, 0), vertices=36))
+        track(add_cyl(f"{actor_id}_shield_core", 0.26, 0.12, (0, -0.02, 0), m["shirt"], coll=coll, parent=prop_l, rot=(math.radians(90), 0, 0), vertices=36))
+        track(add_box(f"{actor_id}_shield_star", (0.30, 0.03, 0.08), (0, -0.085, 0), m["accent"], bevel=0.01, coll=coll, parent=prop_l))
+        track(add_box(f"{actor_id}_shield_star2", (0.08, 0.03, 0.30), (0, -0.085, 0), m["accent"], bevel=0.01, coll=coll, parent=prop_l))
+
     # Parent empties also tracked for visibility toggling
-    all_objs = all_meshes + [root, torso_p, head_p] + list(limbs.values())
+    all_objs = all_meshes + pivots
 
     # Store base rest local positions for lids/mouth so animation resets cleanly
     for lid in face["lids"]:
@@ -411,12 +639,23 @@ def build_actor(actor_id, preset_name, coll, scale_override=None):
         "leg_l": limbs["leg_l"], "leg_r": limbs["leg_r"],
         "face": face, "meshes": all_meshes, "objects": all_objs,
         "base_scale": base_scale,
+        "faceplate": faceplate_p, "cape": cape_p, "prop_r": prop_r, "prop_l": prop_l,
+        "helmet": helmet, "reveal": 0.0,
     }
 
 
 def set_actor_visible(actor, visible):
     for o in actor["objects"]:
         o.hide_render = not visible
+
+
+def set_actor_reveal(actor, reveal):
+    """Rotate hinged faceplate open (0 = closed mask, 1 = fully lifted)."""
+    rev = max(0.0, min(1.0, float(reveal)))
+    actor["reveal"] = rev
+    fp = actor.get("faceplate")
+    if fp is not None:
+        fp.rotation_euler = (math.radians(-158.0 * rev), 0.0, 0.0)
 
 
 def apply_pose(actor, action, t, face_name="neutral", seed_phase=0.0):
@@ -534,7 +773,64 @@ def apply_pose(actor, action, t, face_name="neutral", seed_phase=0.0):
         ar.rotation_euler.x = math.radians(-135)
         ll.rotation_euler.x = math.radians(-22 * j)
         lr.rotation_euler.x = math.radians(26 * j)
-    else:  # idle
+    elif action in ("hammer_raise", "power_up"):
+        ar.rotation_euler.x = math.radians(-162 + 6 * s1)
+        al.rotation_euler.x = math.radians(-28)
+        ar.rotation_euler.z = math.radians(-12)
+        tp.rotation_euler.x = math.radians(-8)
+        hp.rotation_euler.x = math.radians(-12)
+        bounce = 0.06 + 0.03 * s1
+    elif action == "hammer_strike":
+        k = min(1.0, max(0.0, (t % 1.4) / 0.32))
+        ar.rotation_euler.x = math.radians(-155 + 140 * k)
+        al.rotation_euler.x = math.radians(-35)
+        tp.rotation_euler.x = math.radians(18 * k)
+        bounce = -0.12 * k
+    elif action in ("cast", "sorcery"):
+        al.rotation_euler.x = math.radians(-86 + 10 * math.sin(t * 3.1))
+        ar.rotation_euler.x = math.radians(-90 + 10 * math.cos(t * 3.1))
+        al.rotation_euler.z = math.radians(26)
+        ar.rotation_euler.z = math.radians(-26)
+        al.rotation_euler.y = math.radians(-18)
+        ar.rotation_euler.y = math.radians(18)
+        hp.rotation_euler.y = math.radians(6 * math.sin(t * 1.7))
+        bounce = 0.03 * s1
+    elif action in ("repulsor", "blast"):
+        ar.rotation_euler.x = math.radians(-88)
+        ar.rotation_euler.z = math.radians(-8)
+        al.rotation_euler.x = math.radians(-18)
+        tp.rotation_euler.y = math.radians(-10)
+        hp.rotation_euler.y = math.radians(8)
+        bounce = 0.02 * s1
+    elif action in ("fly", "hover"):
+        j = math.sin(t * 3.4 + seed_phase)
+        bounce = 0.35 + 0.14 * j
+        al.rotation_euler.x = math.radians(-32 + 8 * j)
+        ar.rotation_euler.x = math.radians(-148 + 6 * j)
+        ll.rotation_euler.x = math.radians(10)
+        lr.rotation_euler.x = math.radians(-8)
+        tp.rotation_euler.x = math.radians(-6)
+        actor["z_off"] = bounce
+        bounce = 0.0
+    elif action in ("unmask", "reveal"):
+        ar.rotation_euler.x = math.radians(-58)
+        ar.rotation_euler.y = math.radians(-28)
+        al.rotation_euler.x = math.radians(-10)
+        hp.rotation_euler.x = math.radians(-5)
+        bounce = 0.01 * s1
+    elif action in ("kneel", "defeated"):
+        ll.rotation_euler.x = math.radians(-72)
+        lr.rotation_euler.x = math.radians(22)
+        actor["z_off"] = -0.52
+        tp.rotation_euler.x = math.radians(24)
+        hp.rotation_euler.x = math.radians(20)
+        al.rotation_euler.x = math.radians(12)
+        ar.rotation_euler.x = math.radians(12)
+    elif action in ("point_sky", "accuse"):
+        ar.rotation_euler.x = math.radians(-128)
+        ar.rotation_euler.z = math.radians(-14)
+        hp.rotation_euler.x = math.radians(-10)
+    else:  # idle (also safe fallback for any unknown action)
         al.rotation_euler.x = math.radians(4 * s1)
         ar.rotation_euler.x = math.radians(-4 * s1)
         al.rotation_euler.z = math.radians(4)
@@ -542,6 +838,14 @@ def apply_pose(actor, action, t, face_name="neutral", seed_phase=0.0):
         tp.rotation_euler.x = math.radians(1.2 * s1)
         hp.rotation_euler.z = math.radians(5 * math.sin(t * 0.8 + seed_phase))
         bounce = 0.012 * s1
+
+    cape = actor.get("cape")
+    if cape is not None:
+        cape.rotation_euler = (math.radians(9 + 5 * math.sin(t * 2.6 + seed_phase)), 0.0, 0.0)
+    # Smoothly apply faceplate reveal if stored on actor
+    if actor.get("faceplate") is not None:
+        fp = actor["faceplate"]
+        fp.rotation_euler = (math.radians(-158.0 * float(actor.get("reveal", 0.0))), 0.0, 0.0)
 
     apply_face(actor, face_name, t)
     return bounce
@@ -606,9 +910,13 @@ def apply_face(actor, face_name, t):
         br.rotation_euler.y = math.radians(deg)
         br.location.z = 0.68 + brow_z
 
+    is_full_mask = actor.get("helmet") in ("spider", "panther")
     for lid in f["lids"]:
         lid.location.z = lid_z
-        lid.hide_render = not eyes_vis
+        lid.hide_render = True if is_full_mask else (not eyes_vis)
+    for me in f.get("mask_eyes", []):
+        s = 1.18 if face_name in ("scared", "shock", "shocked") else (0.55 if face_name in ("angry", "mad") else 1.0)
+        me.scale = (1.0, 1.0, s)
 
     m = f["mouth"]
     m.scale = (mouth_sx, 1.0, mouth_sz)

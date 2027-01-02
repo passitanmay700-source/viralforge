@@ -1,19 +1,17 @@
-name: ViralForge Daily (cloud, no PC needed)
+name: ViralForge 3D Render (manual website trigger only)
 
 on:
-  # NOTE: daily scheduling lives in daily-matrix.yml (parallel jobs, one video per
-  # machine). This workflow is manual-dispatch only, to avoid double uploads/quota.
-  # For full cinematic 4 Shorts + 2 Longs batches, prefer "ViralForge Daily Matrix"
-  # (or run this manual job with smaller counts — llvmpipe CPU rendering is slower than a GPU).
+  # Manual trigger ONLY (from the website #control panel or GitHub UI).
+  # No schedule: cron and no push: trigger — videos are generated/uploaded ONLY when the user triggers them.
   workflow_dispatch:
     inputs:
       privacy:
-        description: "Upload privacy (private = only you can see it until you review)"
+        description: "Upload privacy (default private; review in YouTube Studio before making public)"
         type: choice
         default: private
         options: [private, unlisted, public]
       dry_run:
-        description: "Make the video but do NOT upload"
+        description: "Render only, do NOT upload"
         type: boolean
         default: false
       format:
@@ -22,21 +20,21 @@ on:
         default: both
         options: [both, shorts, long]
       style:
-        description: "cinematic = full-3D Blender Roblox horror (default); mix = rotate styles"
+        description: "3D Blender style: cinematic horror, marvel fan-theory, or mix (alternates 3D styles)"
         type: choice
-        default: cinematic
-        options: [cinematic, mix, cartoon, stickman, roblox, slides]
+        default: mix
+        options: [cinematic, marvel, mix]
       quality:
-        description: "Cinematic 3D quality/speed profile (cloud = HD-balanced + parallel shards)"
+        description: "Blender 3D quality/speed profile (cloud = HD-balanced + parallel shards)"
         type: choice
         default: cloud
         options: [cloud, fast, high]
       render_shards:
-        description: "Parallel Blender frame shards per runner (1-4; blank = auto: 2 on cloud)"
+        description: "Parallel Blender frame shards per runner (1-4)"
         type: string
         default: "2"
       shorts_count:
-        description: "Shorts to make (max 6/day total uploads on free API quota)"
+        description: "Shorts to make"
         type: choice
         default: "2"
         options: ["0", "1", "2", "3", "4"]
@@ -56,7 +54,7 @@ concurrency:
 jobs:
   make-and-upload:
     runs-on: ubuntu-latest
-    timeout-minutes: 360  # GitHub maximum per job (6 hours) — 3D software rendering is slow
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
 
@@ -64,10 +62,6 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-
-      - name: Resolve effective style
-        id: cfg
-        run: echo "style=${{ inputs.style || vars.VIDEO_STYLE || 'cinematic' }}" >> "$GITHUB_OUTPUT"
 
       - name: Install ffmpeg + fonts + headless GL/Xvfb libraries (Blender EEVEE)
         run: |
@@ -107,56 +101,34 @@ jobs:
       - name: Install Python deps
         run: pip install -r requirements.txt
 
-      - name: Install Playwright chromium (non-cinematic styles only)
-        if: steps.cfg.outputs.style != 'cinematic'
-        run: python -m playwright install --with-deps chromium
-
-      - name: Generate 3D backgrounds (stickman/roblox styles only)
-        if: steps.cfg.outputs.style != 'cinematic'
-        run: |
-          python scripts/make_bg3d.py "9:16"
-          python scripts/make_bg3d.py "16:9"
-
-      - name: Restore already-used topics
-        run: mkdir -p output
-      - uses: actions/cache@v4
-        with:
-          path: output/seen.json
-          key: viralforge-seen-${{ github.run_id }}
-          restore-keys: viralforge-seen-
-
-      - name: Scan trends, make video, upload to YouTube
+      - name: Render Blender 3D video(s) + upload to YouTube (private by default)
         env:
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
-          UPLOAD_PRIVACY: ${{ inputs.privacy || vars.UPLOAD_PRIVACY || 'private' }}
-          NEWS_QUERIES: ${{ vars.NEWS_QUERIES }}
-          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
-          LLM_BASE_URL: ${{ vars.LLM_BASE_URL }}
-          LLM_MODEL: ${{ vars.LLM_MODEL }}
-          TTS_VOICES: ${{ vars.TTS_VOICES }}
-          TTS_VOICE: ${{ vars.TTS_VOICE }}
-          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
-          ELEVENLABS_VOICE_ID: ${{ vars.ELEVENLABS_VOICE_ID }}
-          ELEVENLABS_FORMATS: ${{ vars.ELEVENLABS_FORMATS || 'shorts' }}
+          ALLOW_2D_FALLBACK: "0"
           BLENDER_PATH: /usr/local/bin/blender
-          CINEMATIC_QUALITY: ${{ inputs.quality || vars.CINEMATIC_QUALITY || 'cloud' }}
-          CINEMATIC_RENDER_SHARDS: ${{ inputs.render_shards || vars.CINEMATIC_RENDER_SHARDS || '2' }}
-          CINEMATIC_NARRATOR_VOICE: ${{ vars.CINEMATIC_NARRATOR_VOICE || 'en-US-GuyNeural' }}
+          CINEMATIC_QUALITY: ${{ inputs.quality || 'cloud' }}
+          CINEMATIC_RENDER_SHARDS: ${{ inputs.render_shards || '2' }}
+          CINEMATIC_NARRATOR_VOICE: ${{ vars.CINEMATIC_NARRATOR_VOICE || 'en-US-EricNeural' }}
           CINEMATIC_LONG_CHAPTERS: ${{ vars.CINEMATIC_LONG_CHAPTERS || '4' }}
           CINEMATIC_BLENDER_TIMEOUT: ${{ vars.CINEMATIC_BLENDER_TIMEOUT || '10800' }}
+          MARVEL_NARRATOR_VOICE: ${{ vars.MARVEL_NARRATOR_VOICE || 'hi-IN-SwaraNeural' }}
+          MARVEL_TTS_RATE: ${{ vars.MARVEL_TTS_RATE || '+8%' }}
           WATERMARK_TEXT: ${{ vars.WATERMARK_TEXT || 'VIRALFORGE' }}
           PYTHONUNBUFFERED: "1"
         run: |
-          FORMAT="${{ inputs.format || vars.VIDEO_FORMAT || 'both' }}"
-          STYLE="${{ steps.cfg.outputs.style }}"
-          SHORTS_N="${{ inputs.shorts_count || vars.SHORTS_PER_DAY || '2' }}"
-          LONGS_N="${{ inputs.longs_count || vars.LONGS_PER_DAY || '1' }}"
+          FORMAT="${{ inputs.format || 'both' }}"
+          STYLE="${{ inputs.style || 'mix' }}"
+          PRIVACY="${{ inputs.privacy || 'private' }}"
+          SHORTS_N="${{ inputs.shorts_count || '2' }}"
+          LONGS_N="${{ inputs.longs_count || '1' }}"
+          case "$STYLE" in cinematic|marvel|mix) ;; *) echo "Invalid 3D style: $STYLE"; exit 1;; esac
+          case "$PRIVACY" in private|unlisted|public) ;; *) PRIVACY="private";; esac
           if [ "${{ inputs.dry_run }}" = "true" ]; then
-            python scripts/run_daily.py --format "$FORMAT" --style "$STYLE" --shorts-count "$SHORTS_N" --longs-count "$LONGS_N" --dry-run
+            python scripts/run_daily.py --format "$FORMAT" --style "$STYLE" --shorts-count "$SHORTS_N" --longs-count "$LONGS_N" --privacy "$PRIVACY" --dry-run
           else
-            python scripts/run_daily.py --format "$FORMAT" --style "$STYLE" --shorts-count "$SHORTS_N" --longs-count "$LONGS_N"
+            python scripts/run_daily.py --format "$FORMAT" --style "$STYLE" --shorts-count "$SHORTS_N" --longs-count "$LONGS_N" --privacy "$PRIVACY"
           fi
 
       - name: Save video + metadata as artifact (backup copy, without intermediates)

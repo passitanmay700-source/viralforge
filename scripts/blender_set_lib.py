@@ -517,9 +517,390 @@ def build_lighting(scene):
 
     world = bpy.data.worlds.new("CineWorld")
     scene.world = world
+    if not world.use_nodes:
+        world.use_nodes = True
     nt = world.node_tree
+    if nt is None:
+        world.use_nodes = True
+        nt = world.node_tree
+    if nt is None:
+        raise RuntimeError("World node_tree unavailable even after world.use_nodes=True")
     bg = nt.nodes.get("Background")
+    if bg is None:
+        bg = nt.nodes.new("ShaderNodeBackground")
+    out = nt.nodes.get("World Output")
+    if out is None:
+        out = nt.nodes.new("ShaderNodeOutputWorld")
+    if not any(l.from_node == bg for l in nt.links):
+        nt.links.new(bg.outputs[0], out.inputs["Surface"])
     bg.inputs[0].default_value = (0.02, 0.03, 0.06, 1)
     bg.inputs[1].default_value = 0.08
 
     return {"lights": lights, "fog": fog, "fog_node": fnode, "world_bg": bg}
+
+
+# ---------------------------------------------------------------------------
+# Marvel-universe sets (m_*): geometry kept clear of camera & light bounds
+# Camera/light ROOM_BOUNDS: |x| <= 4.5, y in [-4, 31], z <= 4.8 for interiors.
+# Nothing above floor z=0.06 is placed inside |x| < 4.9 (cameras) / |x| < 7.4
+# (walls), y in (-14, 35), or below ceiling z=7.2 unless it is below z=0.06.
+# ---------------------------------------------------------------------------
+
+
+def _torus(name, R, r, loc, rot, mat, coll, segs=48):
+    bpy.ops.mesh.primitive_torus_add(major_radius=R, minor_radius=r, major_segments=segs,
+                                     minor_segments=12, location=loc, rotation=rot)
+    o = bpy.context.active_object
+    o.name = name
+    for p in o.data.polygons:
+        p.use_smooth = True
+    if mat is not None:
+        o.data.materials.append(mat)
+    _link_in_coll(o, coll)
+    return o
+
+
+def _em(name, color, strength=10.0):
+    c = hex_rgba(color) if isinstance(color, str) else color
+    ec = c if len(c) == 4 else (*c, 1.0)
+    return make_mat(name, ec, rough=0.3, emission=ec, emission_strength=strength)
+
+
+def make_city_window_mat(name, base=(0.03, 0.04, 0.07, 1), warm=(1.0, 0.78, 0.38, 1), cool=(0.45, 0.8, 1.0, 1)):
+    m = make_mat(name, base, rough=0.4, metal=0.35)
+    nt = m.node_tree
+    bsdf = nt.nodes.get("Principled BSDF")
+    if bsdf is None:
+        return m
+    coord = nt.nodes.new("ShaderNodeTexCoord")
+    brk = nt.nodes.new("ShaderNodeTexBrick")
+    brk.offset = 0.5
+    brk.inputs["Scale"].default_value = 1.0
+    brk.inputs["Brick Width"].default_value = 0.55
+    brk.inputs["Row Height"].default_value = 0.42
+    brk.inputs["Mortar Size"].default_value = 0.10
+    brk.inputs["Color1"].default_value = warm
+    brk.inputs["Color2"].default_value = cool
+    brk.inputs["Mortar"].default_value = base
+    nt.links.new(coord.outputs["Object"], brk.inputs["Vector"])
+    nt.links.new(brk.outputs["Color"], bsdf.inputs["Base Color"])
+    nt.links.new(brk.outputs["Color"], bsdf.inputs["Emission Color"])
+    brk2 = nt.nodes.new("ShaderNodeMath")
+    brk2.operation = "GREATER_THAN"
+    brk2.inputs[1].default_value = 0.02
+    sep = nt.nodes.new("ShaderNodeSeparateColor") if hasattr(bpy.types, "ShaderNodeSeparateColor") else None
+    if sep is not None:
+        nt.links.new(brk.outputs["Color"], sep.inputs["Color"])
+        nt.links.new(sep.outputs[0], brk2.inputs[0])
+    else:
+        bsdf.inputs["Emission Strength"].default_value = 1.6
+    nt.links.new(brk2.outputs[0], bsdf.inputs["Emission Strength"])
+    # Scale via mapping node so Object coords give window-sized bricks in world meters
+    mp = nt.nodes.new("ShaderNodeMapping")
+    mp.inputs["Scale"].default_value = (1.2, 1.2, 2.2)
+    nt.links.new(coord.outputs["Object"], mp.inputs["Vector"])
+    nt.links.new(mp.outputs["Vector"], brk.inputs["Vector"])
+    return m
+
+
+def build_m_lab(coll):
+    """Stark-inspired high-tech armory & hologram workshop."""
+    floor = make_checker_mat("mlab_floor", (0.05, 0.055, 0.07, 1), (0.09, 0.10, 0.12, 1), scale=0.9, rough=0.28)
+    wall = make_mat("mlab_wall", (0.08, 0.09, 0.12, 1), rough=0.42, metal=0.65)
+    dark = make_mat("mlab_dark", (0.03, 0.035, 0.05, 1), rough=0.5, metal=0.5)
+    gold = make_mat("mlab_gold", (0.85, 0.62, 0.22, 1), rough=0.26, metal=0.9)
+    cyan = _em("mlab_cyan", "#4fe6ff", 12.0)
+    amber = _em("mlab_amber", "#ffae34", 9.0)
+    holo = _em("mlab_holo", "#39d8ff", 7.0)
+
+    add_box("mlab_fl", (24, 68, 0.2), (0, 15, -0.1), floor, bevel=0, coll=coll)
+    add_box("mlab_ceil", (24, 68, 0.3), (0, 15, 9.0), dark, bevel=0, coll=coll)
+    for sx in (-7.8, 7.8):
+        add_box("mlab_wl", (0.4, 68, 9.2), (sx, 15, 4.6), wall, bevel=0, coll=coll)
+        sgn = 1 if sx > 0 else -1
+        # Wall light strips + tech panels (inner face ~ +/-7.55)
+        for yy in range(-8, 42, 5):
+            add_box("mlab_vstrip", (0.06, 0.16, 5.5), (sx - sgn * 0.23, yy, 3.6), cyan, bevel=0, coll=coll)
+            add_box("mlab_wpanel", (0.12, 3.4, 2.4), (sx - sgn * 0.22, yy + 2.5, 3.4), dark, bevel=0.03, coll=coll)
+            add_box("mlab_gtrim", (0.14, 3.4, 0.08), (sx - sgn * 0.23, yy + 2.5, 4.6), gold, bevel=0, coll=coll)
+        # Floor guide strips (z <= 0.03)
+        add_box("mlab_fstrip", (0.14, 62, 0.02), (sgn * 4.85, 15, 0.02), cyan, bevel=0, coll=coll)
+        add_box("mlab_fstrip2", (0.10, 62, 0.02), (sgn * 5.05, 15, 0.02), amber, bevel=0, coll=coll)
+
+        # Holo workbenches at |x|=6.0 (inner face 5.05 > camera 4.5)
+        for yy in (2.0, 11.0, 20.0, 29.0):
+            add_box("mlab_bench", (1.9, 3.4, 0.95), (sgn * 6.05, yy, 0.475), dark, bevel=0.05, coll=coll)
+            add_box("mlab_btop", (2.0, 3.5, 0.07), (sgn * 6.05, yy, 0.98), cyan, bevel=0.01, coll=coll)
+            for hi in range(3):
+                _torus("mlab_hring", 0.55 - hi * 0.13, 0.022, (sgn * 6.05, yy, 1.55 + hi * 0.42),
+                       (math.radians(12 * hi), math.radians(8 * sgn), 0), holo, coll, segs=32)
+            add_sphere("mlab_hcore", 0.20, (sgn * 6.05, yy, 1.95), holo, segments=16, coll=coll)
+
+        # Robotic gantry arms overhead (z >= 6.9, above light bounds 4.8)
+        for yy in (6.0, 16.0, 26.0):
+            add_box("mlab_truss", (15.2, 0.35, 0.35), (0, yy, 7.2), gold, bevel=0.03, coll=coll)
+            add_box("mlab_garm", (0.3, 0.3, 2.2), (sgn * 3.6, yy, 6.0), wall, bevel=0.03, coll=coll,
+                    rot=(0, math.radians(sgn * 22), 0))
+
+    # Far wall & giant arc reactor backdrop (y >= 42, far beyond camera y<=31)
+    add_box("mlab_backw", (24, 0.5, 9.2), (0, 44.5, 4.6), wall, bevel=0, coll=coll)
+    add_box("mlab_frontw", (24, 0.5, 9.2), (0, -15.5, 4.6), wall, bevel=0, coll=coll)
+    _torus("mlab_reactor_outer", 3.6, 0.20, (0, 43.8, 4.6), (math.radians(90), 0, 0), gold, coll)
+    _torus("mlab_reactor_glow", 3.1, 0.12, (0, 43.5, 4.6), (math.radians(90), 0, 0), cyan, coll)
+    _torus("mlab_reactor_inner", 1.5, 0.08, (0, 43.4, 4.6), (math.radians(90), 0, 0), cyan, coll)
+    add_cyl("mlab_reactor_core", 0.95, 0.15, (0, 43.6, 4.6), cyan, coll=coll, rot=(math.radians(90), 0, 0), vertices=36)
+    for k in range(10):
+        ang = 2 * math.pi * k / 10
+        add_box("mlab_rcoil", (0.24, 0.2, 0.75), (2.25 * math.cos(ang), 43.55, 4.6 + 2.25 * math.sin(ang)),
+                gold, bevel=0.02, coll=coll, rot=(0, ang, 0))
+    # Armor display silhouettes flanking far wall at y=40.5 (outside camera bounds)
+    for sx in (-5.4, 5.4):
+        add_box("mlab_pod", (2.0, 1.4, 5.2), (sx, 41.5, 2.6), dark, bevel=0.08, coll=coll)
+        add_box("mlab_pod_glow", (1.7, 0.06, 4.8), (sx, 40.78, 2.6), cyan, bevel=0, coll=coll)
+    return {"floor_mat": floor}
+
+
+def build_m_sanctum(coll):
+    """Mystic sanctum library with inlaid magic circle and floating lanterns."""
+    floor = make_checker_mat("msan_floor", (0.07, 0.045, 0.035, 1), (0.12, 0.08, 0.055, 1), scale=1.1, rough=0.32)
+    wood = make_mat("msan_wood", (0.12, 0.065, 0.04, 1), rough=0.55)
+    stone = make_mat("msan_stone", (0.14, 0.12, 0.16, 1), rough=0.7)
+    gold = make_mat("msan_gold", (0.88, 0.66, 0.26, 1), rough=0.28, metal=0.88)
+    amber = _em("msan_amber", "#ffb43b", 11.0)
+    teal = _em("msan_teal", "#3cf0c8", 8.0)
+    book_cols = [
+        make_mat(f"msan_bk{i}", c, rough=0.7)
+        for i, c in enumerate(((0.32, 0.08, 0.09, 1), (0.08, 0.18, 0.30, 1), (0.10, 0.25, 0.14, 1),
+                               (0.30, 0.22, 0.08, 1), (0.18, 0.10, 0.25, 1)))
+    ]
+
+    add_box("msan_fl", (24, 68, 0.2), (0, 15, -0.1), floor, bevel=0, coll=coll)
+    add_box("msan_ceil", (24, 68, 0.3), (0, 15, 9.6), wood, bevel=0, coll=coll)
+    # Inlaid glowing floor mandala (all z <= 0.04)
+    for r in (4.3, 3.6, 2.4, 1.3):
+        _torus("msan_mandala", r, 0.035, (0, 14.0, 0.02), (0, 0, 0), amber, coll, segs=64)
+    for k in range(16):
+        ang = 2 * math.pi * k / 16
+        add_box("msan_rune", (0.16, 0.46, 0.02), (4.0 * math.cos(ang), 14.0 + 4.0 * math.sin(ang), 0.025),
+                amber, bevel=0, coll=coll, rot=(0, 0, ang))
+
+    for sx in (-7.8, 7.8):
+        add_box("msan_wl", (0.4, 68, 9.6), (sx, 15, 4.8), stone, bevel=0, coll=coll)
+        sgn = 1 if sx > 0 else -1
+        # Bookshelves: inner face |x| = 5.25 (> camera 4.5)
+        for yy in range(-6, 42, 5):
+            add_box("msan_shelf", (1.5, 4.2, 7.0), (sgn * 6.05, yy, 3.5), wood, bevel=0.03, coll=coll)
+            for sh in range(5):
+                bz = 0.7 + sh * 1.3
+                add_box("msan_books", (0.12, 3.8, 0.85), (sgn * 5.26, yy, bz), book_cols[(sh + int(yy)) % 5], bevel=0.01, coll=coll)
+                add_box("msan_shelf_plank", (1.52, 4.25, 0.08), (sgn * 6.05, yy, bz - 0.48), gold if sh == 4 else wood, bevel=0.01, coll=coll)
+            # Floating lantern orbs above light/cam bounds (z=6.0)
+            add_sphere("msan_orb", 0.26, (sgn * 5.7, yy + 2.5, 6.1), amber if (yy // 5) % 2 == 0 else teal, segments=14, coll=coll)
+            _torus("msan_orbring", 0.42, 0.03, (sgn * 5.7, yy + 2.5, 6.1), (math.radians(70), 0, 0), gold, coll, segs=24)
+
+    add_box("msan_backw", (24, 0.5, 9.6), (0, 44.5, 4.8), stone, bevel=0, coll=coll)
+    add_box("msan_frontw", (24, 0.5, 9.6), (0, -15.5, 4.8), stone, bevel=0, coll=coll)
+    # Grand circular sanctum window on far wall
+    _torus("msan_win_outer", 4.6, 0.26, (0, 43.9, 5.4), (math.radians(90), 0, 0), gold, coll)
+    _torus("msan_win_mid", 3.2, 0.14, (0, 43.7, 5.4), (math.radians(90), 0, 0), amber, coll)
+    _torus("msan_win_in", 1.7, 0.10, (0, 43.5, 5.4), (math.radians(90), 0, 0), amber, coll)
+    add_cyl("msan_win_glow", 4.3, 0.08, (0, 44.1, 5.4), _em("msan_wsky", "#193a6e", 1.8), coll=coll,
+            rot=(math.radians(90), 0, 0), vertices=48)
+    for k in range(8):
+        ang = 2 * math.pi * k / 8
+        add_box("msan_spoke", (0.12, 0.12, 4.4), (0, 43.6, 5.4), gold, bevel=0.01, coll=coll, rot=(0, ang, 0))
+    return {}
+
+
+def build_m_throne(coll):
+    """Cosmic warlord / masked tyrant throne hall with green-violet braziers."""
+    floor = make_checker_mat("mth_floor", (0.03, 0.03, 0.045, 1), (0.06, 0.05, 0.08, 1), scale=0.8, rough=0.22)
+    obs = make_mat("mth_obs", (0.035, 0.03, 0.05, 1), rough=0.35, metal=0.45)
+    gold = make_mat("mth_gold", (0.82, 0.58, 0.20, 1), rough=0.3, metal=0.9)
+    green = _em("mth_green", "#52ff7a", 13.0)
+    violet = _em("mth_violet", "#a855ff", 12.0)
+
+    add_box("mth_fl", (24, 70, 0.2), (0, 15, -0.1), floor, bevel=0, coll=coll)
+    add_box("mth_ceil", (24, 70, 0.3), (0, 15, 12.2), obs, bevel=0, coll=coll)
+    for sx in (-7.8, 7.8):
+        add_box("mth_wl", (0.4, 70, 12.4), (sx, 15, 6.2), obs, bevel=0, coll=coll)
+        sgn = 1 if sx > 0 else -1
+        add_box("mth_fchan", (0.22, 62, 0.02), (sgn * 4.85, 15, 0.02), violet if sgn < 0 else green, bevel=0, coll=coll)
+        for yy in range(-4, 42, 6):
+            add_box("mth_col", (1.1, 1.1, 12.0), (sgn * 7.0, yy, 6.0), obs, bevel=0.06, coll=coll)
+            add_box("mth_rune", (0.06, 0.22, 6.8), (sgn * 6.42, yy, 4.2), green if (yy // 6) % 2 else violet, bevel=0, coll=coll)
+            add_box("mth_cap", (1.3, 1.3, 0.28), (sgn * 7.0, yy, 9.2), gold, bevel=0.03, coll=coll)
+
+    # Dais & staircase strictly at y >= 36.5 (beyond camera/light bounds y <= 31)
+    for st in range(4):
+        h = 0.4 * (st + 1)
+        add_box("mth_step", (13.0 - st * 1.2, 1.6, h), (0, 36.8 + st * 1.3, h * 0.5), obs, bevel=0.04, coll=coll)
+        add_box("mth_stepglow", (12.8 - st * 1.2, 0.06, 0.06), (0, 36.02 + st * 1.3, h - 0.04),
+                green if st % 2 == 0 else violet, bevel=0, coll=coll)
+    # Throne
+    add_box("mth_seat", (3.4, 2.4, 1.2), (0, 41.2, 2.2), obs, bevel=0.08, coll=coll)
+    add_box("mth_back", (3.8, 0.7, 6.4), (0, 42.0, 4.8), obs, bevel=0.08, coll=coll)
+    add_box("mth_back_trim", (0.5, 0.8, 6.6), (0, 41.95, 4.9), gold, bevel=0.04, coll=coll)
+    for sx in (-1.65, 1.65):
+        add_box("mth_arm", (0.55, 2.5, 1.0), (sx, 41.1, 3.1), gold, bevel=0.06, coll=coll)
+        add_cone("mth_spike", 0.35, 0.02, 2.6, (sx * 1.15, 42.0, 8.8), gold, coll=coll)
+    add_cone("mth_crown_spike", 0.55, 0.02, 3.2, (0, 42.0, 9.4), gold, coll=coll)
+    _torus("mth_halo", 4.4, 0.16, (0, 42.8, 5.8), (math.radians(90), 0, 0), violet, coll)
+    _torus("mth_halo_in", 3.5, 0.09, (0, 42.7, 5.8), (math.radians(90), 0, 0), green, coll)
+    # Flanking braziers on pedestals at y=39.2 (outside camera/light bounds)
+    for sx in (-4.6, 4.6):
+        add_cyl("mth_ped", 0.65, 3.0, (sx, 39.2, 1.5), obs, coll=coll)
+        add_cyl("mth_bowl", 1.05, 0.5, (sx, 39.2, 3.2), gold, coll=coll)
+        add_cone("mth_flame", 0.85, 0.05, 2.4, (sx, 39.2, 4.5), green if sx < 0 else violet, coll=coll, vertices=20)
+    add_box("mth_backw", (24, 0.5, 12.4), (0, 44.5, 6.2), obs, bevel=0, coll=coll)
+    add_box("mth_frontw", (24, 0.5, 12.4), (0, -15.5, 12.4), obs, bevel=0, coll=coll)
+    return {}
+
+
+def build_m_rooftop(coll):
+    """Night city rooftop with helipad, parapets and glowing skyscraper skyline."""
+    conc = make_checker_mat("mr_floor", (0.055, 0.06, 0.075, 1), (0.085, 0.09, 0.11, 1), scale=1.8, rough=0.55, wet=True)
+    dark = make_mat("mr_dark", (0.06, 0.07, 0.09, 1), rough=0.5, metal=0.4)
+    metal = make_mat("mr_metal", (0.30, 0.33, 0.38, 1), rough=0.35, metal=0.85)
+    yellow = make_mat("mr_yel", (0.85, 0.65, 0.10, 1), rough=0.5)
+    red_l = _em("mr_red", "#ff2a2a", 12.0)
+    white_l = _em("mr_white", "#dff4ff", 8.0)
+    cyan_l = _em("mr_cyan", "#3ee6ff", 10.0)
+
+    add_box("mr_slab", (17, 62, 0.4), (0, 13, -0.2), conc, bevel=0.02, coll=coll)
+    # Helipad markings (z <= 0.04)
+    _torus("mr_heliring", 3.9, 0.07, (0, 14.0, 0.02), (0, 0, 0), yellow, coll, segs=64)
+    add_box("mr_h_l", (0.32, 3.2, 0.02), (-0.95, 14.0, 0.02), yellow, bevel=0, coll=coll)
+    add_box("mr_h_r", (0.32, 3.2, 0.02), (0.95, 14.0, 0.02), yellow, bevel=0, coll=coll)
+    add_box("mr_h_m", (1.9, 0.32, 0.02), (0, 14.0, 0.02), yellow, bevel=0, coll=coll)
+
+    # Parapets at |x| = 8.0 (inner face 7.4, outside ROOM_BOUNDS |x| <= 5.5)
+    for sx in (-8.0, 8.0):
+        add_box("mr_parapet", (0.6, 62, 1.2), (sx, 13, 0.6), dark, bevel=0.04, coll=coll)
+        add_box("mr_p_strip", (0.08, 60, 0.06), (sx - (0.34 if sx > 0 else -0.34), 13, 1.05), cyan_l, bevel=0, coll=coll)
+        # HVAC & machinery outside |x| = 8.6
+        for yy in (0.0, 14.0, 28.0):
+            add_box("mr_hvac", (2.2, 3.2, 1.8), (sx + (1.9 if sx > 0 else -1.9), yy, 0.9), metal, bevel=0.06, coll=coll)
+            add_cyl("mr_fan", 0.8, 0.25, (sx + (1.9 if sx > 0 else -1.9), yy, 1.9), dark, coll=coll)
+    # Far antenna mast & water tower at y >= 36 (outside camera/light bounds y <= 30)
+    add_box("mr_endwall", (17, 0.6, 1.4), (0, 37.0, 0.7), dark, bevel=0.03, coll=coll)
+    add_cyl("mr_mast", 0.16, 18.0, (3.8, 40.5, 9.0), metal, coll=coll, vertices=12)
+    add_sphere("mr_beacon", 0.34, (3.8, 40.5, 18.2), red_l, segments=12, coll=coll)
+    for leg in (-1.2, 1.2):
+        add_cyl("mr_wtleg", 0.12, 4.2, (-4.2 + leg, 41.0, 2.1), dark, coll=coll, vertices=10)
+    add_cyl("mr_wtank", 1.9, 3.6, (-4.2, 41.0, 5.8), make_mat("mr_wtmat", (0.16, 0.11, 0.08, 1), rough=0.8), coll=coll)
+    add_cone("mr_wtroof", 2.2, 0.1, 1.4, (-4.2, 41.0, 8.3), dark, coll=coll, vertices=20)
+
+    # Skyline towers (outside |x| >= 24, y >= 58, or y <= -32)
+    rng = random.Random(616)
+    win_mats = [
+        make_city_window_mat("mr_win_a", warm=(1.0, 0.76, 0.36, 1), cool=(0.4, 0.75, 1.0, 1)),
+        make_city_window_mat("mr_win_b", warm=(0.55, 0.88, 1.0, 1), cool=(1.0, 0.62, 0.25, 1)),
+        make_city_window_mat("mr_win_c", warm=(1.0, 0.86, 0.55, 1), cool=(0.75, 0.5, 1.0, 1)),
+    ]
+    positions = []
+    for x in range(-96, 100, 14):
+        for y in range(-80, 170, 16):
+            if abs(x) < 24 or (-30 < y < 56):
+                continue
+            positions.append((x + rng.uniform(-2.5, 2.5), y + rng.uniform(-3, 3)))
+    for idx, (bx, by) in enumerate(positions):
+        w = rng.uniform(7.5, 11.5)
+        d = rng.uniform(7.5, 11.5)
+        h = rng.uniform(22.0, 88.0)
+        add_box(f"mr_tower_{idx}", (w, d, h), (bx, by, h * 0.5 - 6.0), win_mats[idx % 3], bevel=0, coll=coll)
+        if idx % 7 == 0:
+            add_box("mr_tcap", (w * 0.7, d * 0.7, 0.7), (bx, by, h - 5.6), cyan_l if idx % 2 else red_l, bevel=0, coll=coll)
+    return {}
+
+
+def build_m_void(coll):
+    """Shattered cosmic platform floating in deep space before a ringed planet."""
+    rock = make_mat("mv_rock", (0.09, 0.08, 0.14, 1), rough=0.62, metal=0.25)
+    dark = make_mat("mv_dark", (0.05, 0.05, 0.09, 1), rough=0.38, metal=0.5)
+    cyan = _em("mv_cyan", "#59e6ff", 12.0)
+    gold = _em("mv_gold", "#ffc04d", 11.0)
+    violet = _em("mv_vio", "#b06bff", 12.0)
+
+    # Platform top at z = 0.0
+    add_cyl("mv_plat", 11.0, 0.8, (0, 13.0, -0.4), dark, coll=coll, vertices=64)
+    for r, m in ((10.4, cyan), (8.6, gold), (5.2, violet)):
+        _torus("mv_ring", r, 0.08, (0, 13.0, 0.025), (0, 0, 0), m, coll, segs=72)
+    for k in range(12):
+        ang = 2 * math.pi * k / 12
+        add_box("mv_crack", (0.09, 3.4, 0.02), (6.8 * math.cos(ang), 13.0 + 6.8 * math.sin(ang), 0.018),
+                cyan if k % 2 else gold, bevel=0, coll=coll, rot=(0, 0, -ang + math.radians(90)))
+
+    # Floating rock shards strictly outside |x| >= 12.5 OR y >= 38 OR y <= -12
+    rng = random.Random(77)
+    floaters = []
+    placed = 0
+    attempts = 0
+    while placed < 34 and attempts < 400:
+        attempts += 1
+        fx = rng.uniform(-30.0, 30.0)
+        fy = rng.uniform(-22.0, 52.0)
+        fz = rng.uniform(1.0, 18.0)
+        if not (abs(fx) >= 12.5 or fy >= 38.0 or fy <= -12.0):
+            continue
+        s = rng.uniform(0.7, 2.6)
+        o = add_box(f"mv_shard_{placed}", (s, s * 1.3, s * 0.8), (fx, fy, fz), rock, bevel=0.12, coll=coll,
+                    rot=(rng.uniform(0, 3), rng.uniform(0, 3), rng.uniform(0, 3)))
+        floaters.append((o, fx, fy, fz, rng.uniform(0, 6.28)))
+        placed += 1
+
+    # Giant ringed cosmic planet backdrop (far along +Y, outside all bounds)
+    planet_mat = make_mat("mv_planet", (0.20, 0.12, 0.38, 1), rough=0.65,
+                          emission=(0.18, 0.08, 0.34, 1), emission_strength=0.55)
+    add_sphere("mv_planet", 22.0, (-14.0, 105.0, 36.0), planet_mat, segments=40, coll=coll)
+    _torus("mv_p_ring", 34.0, 1.1, (-14.0, 105.0, 36.0), (math.radians(68), math.radians(18), 0), gold, coll, segs=96)
+    _torus("mv_p_ring2", 39.0, 0.6, (-14.0, 105.0, 36.0), (math.radians(68), math.radians(18), 0), cyan, coll, segs=96)
+    # Distant stars (tiny emissive spheres high in the sky, far from action)
+    star_m = _em("mv_star", "#e8f2ff", 18.0)
+    for si in range(60):
+        sx = rng.uniform(-110, 110)
+        sy = rng.uniform(40, 150)
+        sz = rng.uniform(20, 95)
+        add_sphere("mv_star_s", rng.uniform(0.14, 0.32), (sx, sy, sz), star_m, segments=8, coll=coll)
+    return {"floaters": floaters}
+
+
+def build_m_vault(coll):
+    """Underground vibranium / tech containment vault with monoliths & round vault door."""
+    floor = make_checker_mat("mva_floor", (0.05, 0.06, 0.07, 1), (0.10, 0.11, 0.13, 1), scale=1.3, rough=0.3)
+    wall = make_mat("mva_wall", (0.10, 0.11, 0.14, 1), rough=0.38, metal=0.78)
+    dark = make_mat("mva_dark", (0.04, 0.045, 0.06, 1), rough=0.45, metal=0.6)
+    gold = make_mat("mva_gold", (0.82, 0.62, 0.24, 1), rough=0.3, metal=0.9)
+    cyan = _em("mva_cyan", "#45e8ff", 12.0)
+    amber = _em("mva_amber", "#ffb02e", 10.0)
+    red = _em("mva_red", "#ff3545", 10.0)
+
+    add_box("mva_fl", (24, 68, 0.2), (0, 15, -0.1), floor, bevel=0, coll=coll)
+    add_box("mva_ceil", (24, 68, 0.3), (0, 15, 8.8), dark, bevel=0, coll=coll)
+    for sx in (-7.8, 7.8):
+        add_box("mva_wl", (0.4, 68, 8.8), (sx, 15, 4.4), wall, bevel=0, coll=coll)
+        sgn = 1 if sx > 0 else -1
+        add_box("mva_hz", (0.24, 62, 0.02), (sgn * 4.85, 15, 0.02), amber, bevel=0, coll=coll)
+        for yy in range(-4, 42, 4):
+            # Containment monolith inner face at |x| = 5.15 (> camera 4.5)
+            add_box("mva_mono", (1.8, 2.2, 6.6), (sgn * 6.05, yy, 3.3), dark, bevel=0.06, coll=coll)
+            core_mat = cyan if (yy // 4) % 3 else red
+            add_box("mva_mcore", (0.08, 1.1, 4.6), (sgn * 5.12, yy, 3.1), core_mat, bevel=0, coll=coll)
+            add_box("mva_rib", (0.7, 0.6, 8.6), (sgn * 7.1, yy + 2.0, 4.3), wall, bevel=0.04, coll=coll)
+    # Ceiling crossbeams at z = 7.8 (> light z <= 4.8)
+    for yy in range(-4, 42, 4):
+        add_box("mva_beam", (15.2, 0.5, 0.6), (0, yy, 7.8), wall, bevel=0.03, coll=coll)
+        add_box("mva_beaml", (5.0, 0.22, 0.08), (0, yy, 7.45), cyan, bevel=0, coll=coll)
+
+    # Massive circular vault door at far wall (y = 43.8)
+    add_box("mva_backw", (24, 0.5, 8.8), (0, 44.5, 4.4), wall, bevel=0, coll=coll)
+    add_box("mva_frontw", (24, 0.5, 8.8), (0, -15.5, 4.4), wall, bevel=0, coll=coll)
+    add_cyl("mva_vdoor", 4.8, 0.6, (0, 43.9, 4.0), dark, coll=coll, rot=(math.radians(90), 0, 0), vertices=64)
+    add_cyl("mva_vinner", 3.6, 0.65, (0, 43.8, 4.0), wall, coll=coll, rot=(math.radians(90), 0, 0), vertices=48)
+    _torus("mva_vring", 4.3, 0.12, (0, 43.55, 4.0), (math.radians(90), 0, 0), cyan, coll)
+    _torus("mva_vring_in", 1.6, 0.10, (0, 43.4, 4.0), (math.radians(90), 0, 0), gold, coll)
+    for k in range(6):
+        ang = math.pi * k / 6
+        add_box("mva_vbar", (0.28, 0.25, 7.2), (0, 43.42, 4.0), gold, bevel=0.03, coll=coll, rot=(0, ang, 0))
+    add_cyl("mva_hub", 0.85, 0.4, (0, 43.3, 4.0), cyan, coll=coll, rot=(math.radians(90), 0, 0), vertices=32)
+    return {}

@@ -28,6 +28,13 @@ GRADES = {
     "green": (1.04, 1.20, (0.88, 1.10, 0.92), (0.004, 0.020, 0.008), 1.28),
     "sick": (1.04, 1.18, (0.94, 1.08, 0.86), (0.012, 0.020, 0.004), 1.24),
     "mono": (1.12, 1.30, (1.0, 1.0, 1.03), (0.012, 0.012, 0.014), 0.16),
+    # ---- Marvel-universe cinematic grades ----
+    "gold": (1.02, 1.16, (1.08, 1.00, 0.88), (0.014, 0.010, 0.004), 1.26),
+    "cosmic": (1.03, 1.18, (1.00, 0.95, 1.12), (0.010, 0.008, 0.026), 1.32),
+    "arc": (1.03, 1.18, (0.93, 1.02, 1.10), (0.006, 0.016, 0.028), 1.28),
+    "mystic": (1.02, 1.16, (1.08, 1.00, 0.90), (0.016, 0.010, 0.006), 1.28),
+    "ember": (0.99, 1.20, (1.12, 0.96, 0.88), (0.020, 0.006, 0.004), 1.34),
+    "storm": (1.02, 1.20, (0.95, 1.01, 1.12), (0.010, 0.016, 0.030), 1.26),
 }
 
 
@@ -109,17 +116,33 @@ KEYWORDS_YEL = {
     "midnight", "run", "behind", "now", "3", "door", "zero", "3am", "03:00", "one", "only",
     "tonight", "look", "blink", "name", "usernames", "username", "alone", "stop", "out", "here",
 }
+KEYWORDS_MARVEL_GOLD = {
+    "thor", "doom", "tony", "stark", "iron", "ironman", "marvel", "avengers", "avenger", "mask",
+    "shield", "hammer", "mjolnir", "vibranium", "titan", "thanos", "strange", "spider", "spiderman",
+    "wakanda", "616", "loki", "captain", "america", "banner", "hulk", "wanda", "vision", "ultron",
+    "galactus", "tva", "sanctum", "doomsday", "infinity", "gauntlet", "suit", "armor",
+}
+KEYWORDS_MARVEL_CYAN = {
+    "secret", "truth", "reveal", "inside", "behind", "never", "hidden", "real", "face", "power",
+    "time", "world", "snap", "raaz", "sach", "asli", "kyun", "andar", "chehra", "asli", "pehli",
+    "aakhiri", "chhupa", "chhipa", "haqeeqat", "bhool", "bacha", "bacha",
+}
 
 
 class PostRenderer:
     def __init__(self, frames_dir: Path, out_w: int, out_h: int, fps: int = 24,
-                 fps_3d: int = 12, watermark: str = "VIRALFORGE", quality: str = "high"):
+                 fps_3d: int = 12, watermark: str = "VIRALFORGE", quality: str = "high",
+                 theme: str = "horror", strict: bool = True):
         self.frames_dir = Path(frames_dir)
         self.W, self.H = out_w, out_h
         self.fps = fps
         self.fps_3d = fps_3d
         self.watermark = watermark or "VIRALFORGE"
         self.quality = quality
+        self.theme = theme or "horror"
+        self.strict = bool(strict)
+        self.is_marvel = self.theme == "marvel"
+        self.max_frame_idx: int | None = None
         # Process heavy pixel FX at half-res then upscale cleanly for sharp text
         self.pw = max(64, out_w // 2)
         self.ph = max(64, out_h // 2)
@@ -153,9 +176,26 @@ class PostRenderer:
     # ---------------- 3D frame loading & interpolation ----------------
 
     def load_3d(self, idx: int) -> Image.Image:
+        if self.strict and self.max_frame_idx is not None and idx > self.max_frame_idx:
+            idx = self.max_frame_idx
         if idx == self._img_cache_idx and self._img_cache is not None:
             return self._img_cache
         p = self.frames_dir / f"f_{idx:05d}.png"
+        if self.strict:
+            if idx < 0 or not p.exists() or p.stat().st_size < 1024:
+                raise RuntimeError(
+                    f"Missing or incomplete Blender 3D frame {p} (idx={idx}). "
+                    "Strict 3D mode forbids nearest-frame fill or placeholder frames."
+                )
+            try:
+                im = Image.open(p).convert("RGB")
+            except Exception as exc:
+                raise RuntimeError(f"Corrupt Blender 3D frame {p}: {exc}") from exc
+            if im.size != (self.pw, self.ph):
+                im = im.resize((self.pw, self.ph), Image.BILINEAR)
+            self._img_cache_idx = idx
+            self._img_cache = im
+            return im
         if not p.exists():
             import bisect
             avail = sorted(int(q.stem.split("_")[1]) for q in self.frames_dir.glob("f_*.png")
@@ -230,6 +270,10 @@ class PostRenderer:
         bloom = np.asarray(bimg, dtype=np.float32) * (1.0 / 255.0)
         b_strength = 0.62 if mood == "red" else 0.48
         out = 1.0 - (1.0 - out) * (1.0 - np.clip(bloom * b_strength * 1.4, 0, 0.9))
+        if "glow_pulse" in fx:
+            # Deterministic power surge bloom (pure function of t -> shard-safe)
+            pulse = 0.5 + 0.5 * math.sin(t * 9.5)
+            out = 1.0 - (1.0 - out) * (1.0 - np.clip(bloom * (0.55 + 0.85 * pulse), 0, 0.9))
 
         # Vignette & grain
         out *= self.vign
@@ -268,6 +312,21 @@ class PostRenderer:
         im2 = Image.fromarray(arr8).resize((self.W, self.H), Image.BICUBIC)
         if self.quality != "fast":
             im2 = im2.filter(ImageFilter.UnsharpMask(radius=1.3, percent=80, threshold=3))
+        if "hud_glow" in fx:
+            # Glowing cyan HUD corner brackets + subtle scan sweep (deterministic in t)
+            d = ImageDraw.Draw(im2, "RGBA")
+            W, H = self.W, self.H
+            m = int(W * 0.045)
+            ln = int(W * 0.085)
+            lw = max(2, W // 260)
+            pulse = 0.65 + 0.35 * math.sin(t * 5.0)
+            col = (80, 230, 255, int(210 * pulse))
+            for cx, cy, dxs, dys in ((m, m, 1, 1), (W - m, m, -1, 1), (m, H - m, 1, -1), (W - m, H - m, -1, -1)):
+                d.line([(cx, cy), (cx + dxs * ln, cy)], fill=col, width=lw)
+                d.line([(cx, cy), (cx, cy + dys * ln)], fill=col, width=lw)
+                d.ellipse([cx - lw, cy - lw, cx + lw, cy + lw], fill=(210, 250, 255, int(230 * pulse)))
+            sy = int((t * 0.55 % 1.0) * H)
+            d.line([(m, sy), (W - m, sy)], fill=(90, 230, 255, 46), width=max(1, lw // 2))
         return im2
 
     # ---------------- particles & camera shake ----------------
@@ -339,13 +398,15 @@ class PostRenderer:
         tile = Image.new("RGBA", (tw, th), (0, 0, 0, 0))
         td = ImageDraw.Draw(tile)
         y = base_sz * 0.45
+        glow_fill = (232, 158, 24, 215) if self.is_marvel else (205, 12, 18, 210)
+        glow_strk = (150, 92, 8, 200) if self.is_marvel else (150, 5, 10, 200)
         for i, ln in enumerate(lines):
             lw, lh = text_wh(td, ln, font, sw)
             x = (tw - lw) // 2
-            # Red outer glow shadow + crisp black stroke + white fill
+            # Outer glow shadow + crisp black stroke + white fill
             for ox, oy in ((3, 5), (-2, 4), (4, -2)):
-                td.text((x + ox, y + oy), ln, font=font, fill=(205, 12, 18, 210),
-                        stroke_width=sw, stroke_fill=(150, 5, 10, 200))
+                td.text((x + ox, y + oy), ln, font=font, fill=glow_fill,
+                        stroke_width=sw, stroke_fill=glow_strk)
             td.text((x, y), ln, font=font, fill=(248, 248, 250, 255),
                     stroke_width=sw, stroke_fill=(8, 8, 12, 255))
             y += base_sz * 1.13
@@ -384,7 +445,7 @@ class PostRenderer:
         fsm = get_font("mono", int(W * (0.019 if self.portrait else 0.0115)))
         fbig = get_font("mono", int(W * (0.036 if self.portrait else 0.021)))
         pad = int(W * 0.013)
-        lbl_txt = "SERVER  TIME"
+        lbl_txt = "EARTH-616 TIME" if self.is_marvel else "SERVER  TIME"
         tw = text_wh(d, label, fbig)[0]
         lw, _ = text_wh(d, lbl_txt, fsm)
         bw = max(tw, lw) + pad * 2
@@ -393,14 +454,21 @@ class PostRenderer:
         x1 = W - int(W * 0.028)
         y0 = int(H * (0.072 if self.portrait else 0.06))
         x0 = x1 - bw
+        box_out = (230, 175, 45, 150) if self.is_marvel else (90, 160, 220, 110)
+        lbl_col = (255, 210, 95, 235) if self.is_marvel else (150, 200, 240, 235)
         d.rounded_rectangle([x0, y0, x1, y0 + bh], radius=10, fill=(6, 10, 16, 195),
-                            outline=(90, 160, 220, 110), width=2)
-        d.text((x0 + pad, y0 + pad // 2), lbl_txt, font=fsm, fill=(150, 200, 240, 235))
-        col = (255, 80, 80, 255) if t >= sw_t else (150, 235, 255, 255)
+                            outline=box_out, width=2)
+        d.text((x0 + pad, y0 + pad // 2), lbl_txt, font=fsm, fill=lbl_col)
+        if self.is_marvel:
+            col = (255, 202, 52, 255) if t >= sw_t else (120, 235, 255, 255)
+            sub_col = (255, 202, 52, 235)
+        else:
+            col = (255, 80, 80, 255) if t >= sw_t else (150, 235, 255, 255)
+            sub_col = (255, 80, 80, 235)
         d.text((x0 + pad, y0 + pad // 2 + head_h), label, font=fbig, fill=col,
                stroke_width=2, stroke_fill=(0, 0, 0, 230))
         if sub:
-            d.text((x0 + pad, y0 + bh + int(fsm.size * 0.35)), sub, font=fsm, fill=(255, 80, 80, 235),
+            d.text((x0 + pad, y0 + bh + int(fsm.size * 0.35)), sub, font=fsm, fill=sub_col,
                    stroke_width=2, stroke_fill=(0, 0, 0, 210))
 
     def draw_watermark(self, im: Image.Image):
@@ -421,13 +489,15 @@ class PostRenderer:
         f_st = get_font("mono", int(fs * 1.62))
         pad = int(fs * 0.95)
         row_h = int(fs * 1.58)
-        labels = [f"PLAYER:  {p}" for p in rows]
-        st_txt = (status or "STATUS: DEAD").upper()
+        prefix = "FILE:  " if self.is_marvel else "PLAYER:  "
+        labels = [f"{prefix}{p}" for p in rows]
+        st_txt = (status or ("STATUS: CLASSIFIED" if self.is_marvel else "STATUS: DEAD")).upper()
         tmp = ImageDraw.Draw(Image.new("RGB", (4, 4)))
-        tag_w = max(tmp.textlength("ALIVE", font=f_row), tmp.textlength("DEAD", font=f_row))
+        tag_on, tag_off = ("ACTIVE", "LOST") if self.is_marvel else ("ALIVE", "DEAD")
+        tag_w = max(tmp.textlength(tag_on, font=f_row), tmp.textlength(tag_off, font=f_row))
         max_row = max(tmp.textlength(s, font=f_row) + tag_w + 28 for s in labels)
         max_w = max(max_row, tmp.textlength(st_txt, font=f_st) + 8)
-        bw = max_w + pad * 2
+        bw = min(int(W * 0.94), max_w + pad * 2)
         bh = row_h * (len(labels) + 1) + pad * 2 + int(fs * 1.1)
         cx = int(W * 0.5)
         y0 = int(H * (0.315 if self.portrait else 0.25))
@@ -439,33 +509,42 @@ class PostRenderer:
         x0 += jx
         x1 += jx
 
+        panel_out = (235, 175, 45, 185) if self.is_marvel else (220, 30, 40, 170)
+        head_bg = (26, 20, 6, 215) if self.is_marvel else (22, 8, 14, 215)
+        head_txt_col = (255, 212, 100, 240) if self.is_marvel else (190, 210, 235, 240)
+        head_title = "MARVEL DATABASE" if self.is_marvel else "SERVER PLAYERS"
+        head_right = f"{len(rows)} FILES" if self.is_marvel else f"{len(rows)} ONLINE"
         d.rounded_rectangle([x0, y0, x1, y1], radius=14, fill=(5, 8, 14, 188),
-                            outline=(220, 30, 40, 170), width=3)
-        d.rectangle([x0, y0, x1, y0 + int(fs * 1.35)], fill=(22, 8, 14, 215))
-        d.text((x0 + pad, y0 + int(fs * 0.22)), "SERVER PLAYERS", font=f_head, fill=(190, 210, 235, 240))
-        d.text((x1 - pad - text_wh(d, f"{len(rows)} ONLINE", f_head)[0], y0 + int(fs * 0.22)),
-               f"{len(rows)} ONLINE", font=f_head, fill=(130, 230, 160, 230))
+                            outline=panel_out, width=3)
+        d.rectangle([x0, y0, x1, y0 + int(fs * 1.35)], fill=head_bg)
+        d.text((x0 + pad, y0 + int(fs * 0.22)), head_title, font=f_head, fill=head_txt_col)
+        d.text((x1 - pad - text_wh(d, head_right, f_head)[0], y0 + int(fs * 0.22)),
+               head_right, font=f_head, fill=(130, 230, 160, 230))
 
         dead_cut = 5 - int(min(4, max(0, (u - 0.18) * 7))) if u > 0.18 else 5
         for i, s in enumerate(labels):
             ry = y0 + int(fs * 1.45) + pad // 3 + i * row_h
-            is_dead_row = i >= dead_cut or (i == len(labels) - 1)
-            col = (235, 238, 245, 245) if i < dead_cut else (165, 165, 175, 210)
+            col = (235, 238, 245, 245) if i < dead_cut else (175, 175, 185, 215)
             d.text((x0 + pad, ry), s, font=f_row, fill=col, stroke_width=1, stroke_fill=(0, 0, 0, 200))
-            tag = "ALIVE" if i < dead_cut else "DEAD"
-            tcol = (90, 235, 120, 235) if i < dead_cut else (255, 50, 50, 245)
+            tag = tag_on if i < dead_cut else tag_off
+            if self.is_marvel:
+                tcol = (90, 230, 255, 235) if i < dead_cut else (255, 190, 60, 245)
+            else:
+                tcol = (90, 235, 120, 235) if i < dead_cut else (255, 50, 50, 245)
             tw_ = d.textlength(tag, font=f_row)
             d.text((x1 - pad - tw_, ry), tag, font=f_row, fill=tcol)
 
-        # Big STATUS: DEAD centered with soft red bloom + crisp black-stroked text
+        # Big status line centered with soft bloom + crisp black-stroked text
         sy = y0 + int(fs * 1.45) + pad // 3 + len(labels) * row_h + int(fs * 0.22)
         flicker = 1.0 if (int(t * 24) % 7 != 0) else 0.4
-        scol = (int(255 * flicker), int(42 * flicker), int(42 * flicker), 255)
+        scol = ((int(255 * flicker), int(202 * flicker), int(48 * flicker), 255) if self.is_marvel
+                else (int(255 * flicker), int(42 * flicker), int(42 * flicker), 255))
         st_w = d.textlength(st_txt, font=f_st)
         sx = int(x0 + (bw - st_w) / 2)
         glow_layer = Image.new("RGBA", im.size, (0, 0, 0, 0))
         gd = ImageDraw.Draw(glow_layer)
-        gd.text((sx, sy), st_txt, font=f_st, fill=(255, 10, 10, 170))
+        gd.text((sx, sy), st_txt, font=f_st,
+                fill=((255, 175, 20, 165) if self.is_marvel else (255, 10, 10, 170)))
         glow_layer = glow_layer.filter(ImageFilter.GaussianBlur(radius=max(2.0, fs * 0.16)))
         im_rgba = im.convert("RGBA")
         im_rgba.alpha_composite(glow_layer)
@@ -515,7 +594,14 @@ class PostRenderer:
         for w in words:
             clean = w.strip(".,!?;:\"'").lower()
             ww = d.textlength(w, font=font)
-            if clean in KEYWORDS_RED:
+            if self.is_marvel:
+                if clean in KEYWORDS_MARVEL_CYAN:
+                    fill = (80, 230, 255, 255)
+                elif clean in KEYWORDS_MARVEL_GOLD:
+                    fill = (255, 205, 45, 255)
+                else:
+                    fill = (255, 255, 255, 255)
+            elif clean in KEYWORDS_RED:
                 fill = (255, 48, 48, 255)
             elif clean in KEYWORDS_YEL:
                 fill = (255, 222, 40, 255)
@@ -538,16 +624,19 @@ class PostRenderer:
         x = (W - tw) // 2
         y = int(H * 0.47 - th * 0.5)
         flick = 1.0 if (int(t_rel * 24) % 11 not in (0, 1)) else 0.55
-        # red outer glow
+        # outer glow (gold for Marvel, red for horror)
+        glow_c = (int(185 * flick), int(122 * flick), 16, 225) if self.is_marvel else (int(140 * flick), 10, 14, 220)
+        sub_c = (255, 198, 48, 0) if self.is_marvel else (255, 45, 45, 0)
         for ox, oy in ((-4, 0), (4, 0), (0, -4), (0, 4)):
-            d.text((x + ox, y + oy), txt, font=f, fill=(int(140 * flick), 10, 14, 220))
+            d.text((x + ox, y + oy), txt, font=f, fill=glow_c)
         d.text((x, y), txt, font=f, fill=(int(248 * flick), int(248 * flick), int(250 * flick), 255),
                stroke_width=3, stroke_fill=(0, 0, 0, 255))
         if sub:
             fs = get_font("mono", int(W * (0.031 if self.portrait else 0.018)))
             sw2 = text_wh(d, sub, fs)[0]
             alpha = int(235 * (0.5 + 0.5 * min(1.0, t_rel / 0.35)))
-            d.text(((W - sw2) // 2, y + th + int(H * 0.035)), sub, font=fs, fill=(255, 45, 45, alpha),
+            d.text(((W - sw2) // 2, y + th + int(H * 0.035)), sub, font=fs,
+                   fill=(sub_c[0], sub_c[1], sub_c[2], alpha),
                    stroke_width=1, stroke_fill=(0, 0, 0, 200))
         # Analog VHS noise line
         if int(t_rel * 24) % 5 == 0:

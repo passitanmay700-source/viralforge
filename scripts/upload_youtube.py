@@ -1,11 +1,12 @@
-"""Upload a rendered video to YouTube via the Data API v3.
+"""Upload a Blender 3D rendered video to YouTube via the Data API v3.
 
-Credentials come from env vars only (in GitHub Actions these are repo Secrets,
-so no PC needs to stay on):
-  YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET, YOUTUBE_REFRESH_TOKEN
-A local token.json / GOOGLE_TOKEN_JSON is also accepted for manual runs.
-Uploads default to UPLOAD_PRIVACY (default: private) - review in YouTube
-Studio before making anything public.
+Fail-closed policy (runs BEFORE any network/credential use):
+  - meta.blender_3d must be True
+  - meta.style must be 'cinematic' or 'marvel'
+  - video file must exist and be > 4096 bytes
+  - sibling render_provenance.json must confirm a complete Blender render
+    (blender_3d=true, allow_2d_fallback=false, frames_rendered >= frames_expected > 0)
+  - default privacy is ALWAYS 'private'; UPLOAD_PRIVACY env and meta.privacy are ignored.
 """
 import json
 import os
@@ -14,6 +15,44 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "output"
+ALLOWED_3D_STYLES = ("cinematic", "marvel")
+
+
+def _verify_upload_allowed(meta: dict) -> Path:
+    if not isinstance(meta, dict):
+        raise RuntimeError("Upload refused: metadata is not a dict")
+    if meta.get("blender_3d") is not True:
+        raise RuntimeError(
+            "Upload refused: meta['blender_3d'] is not True. Only verified Blender 3D videos may be uploaded."
+        )
+    style = str(meta.get("style") or "").strip().lower()
+    if style not in ALLOWED_3D_STYLES:
+        raise RuntimeError(f"Upload refused: style '{style}' is not an allowed 3D style {ALLOWED_3D_STYLES}.")
+
+    video_path = Path(meta.get("video_path") or "")
+    if not video_path.exists() or not video_path.is_file():
+        raise RuntimeError(f"Upload refused: video file does not exist: {video_path}")
+    size = video_path.stat().st_size
+    if size < 4096:
+        raise RuntimeError(f"Upload refused: video file too small ({size} bytes): {video_path}")
+
+    prov_path = video_path.parent / "render_provenance.json"
+    if not prov_path.exists():
+        raise RuntimeError(f"Upload refused: missing Blender provenance file {prov_path}")
+    try:
+        prov = json.loads(prov_path.read_text(encoding="utf-8"))
+    except Exception as e:
+        raise RuntimeError(f"Upload refused: unreadable provenance file {prov_path}: {e}")
+    if prov.get("blender_3d") is not True or prov.get("allow_2d_fallback") is not False:
+        raise RuntimeError(f"Upload refused: provenance does not certify pure Blender 3D: {prov}")
+    prov_style = str(prov.get("style") or "")
+    if prov_style not in ALLOWED_3D_STYLES:
+        raise RuntimeError(f"Upload refused: provenance style '{prov_style}' not allowed.")
+    f_exp = int(prov.get("frames_expected") or 0)
+    f_got = int(prov.get("frames_rendered") or 0)
+    if f_exp <= 0 or f_got < f_exp:
+        raise RuntimeError(f"Upload refused: incomplete Blender frames rendered ({f_got}/{f_exp}).")
+    return video_path
 
 
 def get_service():
@@ -45,28 +84,27 @@ def get_service():
 
 
 def upload(meta: dict, privacy: str | None = None) -> str:
+    video_path = _verify_upload_allowed(meta)
     from googleapiclient.http import MediaFileUpload
 
-    privacy = privacy or os.getenv("UPLOAD_PRIVACY") or "private"
+    # Default private; ignore UPLOAD_PRIVACY env and meta['privacy'] unless caller explicitly passes valid value.
+    privacy = privacy or "private"
     if privacy not in ("private", "unlisted", "public"):
         privacy = "private"
-    video_path = meta["video_path"]
     body = {
         "snippet": {
             "title": meta["title"][:100],
             "description": meta["description"][:4900],
             "tags": meta.get("tags", []),
-            "categoryId": meta.get("category_id", "27"),
+            "categoryId": meta.get("category_id", "24"),
         },
         "status": {
             "privacyStatus": privacy,
             "selfDeclaredMadeForKids": False,
-            # AI disclosure: required for realistic synthetic media (photo slides);
-            # clearly fictional animation (cartoon/stickman/roblox) does not need it.
-            "containsSyntheticMedia": bool(meta.get("uses_real_photos")),
+            "containsSyntheticMedia": False,  # stylized 3D fictional animation
         },
     }
-    media = MediaFileUpload(video_path, chunksize=8 * 1024 * 1024, resumable=True, mimetype="video/mp4")
+    media = MediaFileUpload(str(video_path), chunksize=8 * 1024 * 1024, resumable=True, mimetype="video/mp4")
     service = get_service()
     request = service.videos().insert(part="snippet,status", body=body, media_body=media)
     response = None
@@ -75,7 +113,6 @@ def upload(meta: dict, privacy: str | None = None) -> str:
         if status:
             print(f"upload {int(status.progress() * 100)}%")
     video_id = response["id"]
-    # Clickable thumbnail for long videos (reach lever); failure must not fail the upload
     thumb = meta.get("thumbnail_path")
     if thumb and Path(thumb).exists():
         try:
@@ -93,7 +130,7 @@ def upload(meta: dict, privacy: str | None = None) -> str:
 
 if __name__ == "__main__":
     meta = json.loads((OUT / "metadata.json").read_text(encoding="utf-8"))
-    privacy = sys.argv[1] if len(sys.argv) > 1 else None
+    privacy = sys.argv[1] if len(sys.argv) > 1 else "private"
     vid = upload(meta, privacy)
     with open(OUT / "uploaded.json", "w", encoding="utf-8") as f:
         json.dump({"video_id": vid, "url": f"https://youtu.be/{vid}"}, f, indent=2)

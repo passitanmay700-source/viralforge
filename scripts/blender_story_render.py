@@ -35,9 +35,13 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
-from blender_rig_lib import PRESETS, build_actor, set_actor_visible, apply_pose  # noqa: E402
+from blender_rig_lib import (  # noqa: E402
+    PRESETS, build_actor, set_actor_visible, apply_pose, set_actor_reveal,
+    make_mat, add_box, add_sphere, add_cyl, add_empty, move_to_collection,
+)
 from blender_set_lib import (  # noqa: E402
     build_hallway, build_street, build_bedroom, build_forest, build_climax, build_lighting,
+    build_m_lab, build_m_sanctum, build_m_throne, build_m_rooftop, build_m_void, build_m_vault,
 )
 
 
@@ -90,6 +94,37 @@ MOODS = {
         (0.95, 0.06, 0.06), 170, (0.76, 0.80, 0.88), 60,
         (0.88, 0.90, 0.95), 1500, 0.018, (0.74, 0.76, 0.82, 1), (0.022, 0.025, 0.032, 1), 0.045,
     ),
+    # ---- Marvel-universe cinematic lighting moods ----
+    "gold": (
+        (1.0, 0.82, 0.45), 720, (0.65, 0.78, 1.0), 85, (1.0, 0.62, 0.18), 640,
+        (1.0, 0.55, 0.12), 320, (0.35, 0.82, 1.0), 190,
+        (1.0, 0.74, 0.30), 1750, 0.012, (0.86, 0.74, 0.50, 1), (0.035, 0.028, 0.018, 1), 0.14,
+    ),
+    "cosmic": (
+        (0.62, 0.55, 1.0), 640, (0.45, 0.65, 1.0), 75, (0.35, 0.88, 1.0), 720,
+        (0.72, 0.30, 1.0), 380, (0.25, 0.95, 1.0), 240,
+        (0.52, 0.38, 1.0), 1800, 0.010, (0.50, 0.42, 0.88, 1), (0.016, 0.012, 0.045, 1), 0.12,
+    ),
+    "arc": (
+        (0.55, 0.90, 1.0), 720, (0.65, 0.85, 1.0), 95, (0.25, 0.85, 1.0), 680,
+        (1.0, 0.68, 0.22), 260, (0.30, 0.90, 1.0), 220,
+        (0.45, 0.86, 1.0), 1650, 0.010, (0.52, 0.82, 0.95, 1), (0.014, 0.030, 0.048, 1), 0.15,
+    ),
+    "mystic": (
+        (1.0, 0.72, 0.32), 700, (0.85, 0.68, 0.45), 70, (0.25, 1.0, 0.78), 620,
+        (1.0, 0.62, 0.16), 360, (0.25, 0.95, 0.80), 190,
+        (1.0, 0.65, 0.25), 1700, 0.014, (0.92, 0.68, 0.36, 1), (0.036, 0.024, 0.012, 1), 0.12,
+    ),
+    "ember": (
+        (1.0, 0.48, 0.22), 740, (1.0, 0.62, 0.38), 72, (1.0, 0.25, 0.12), 680,
+        (1.0, 0.42, 0.10), 360, (0.42, 0.72, 1.0), 140,
+        (1.0, 0.38, 0.16), 1850, 0.016, (1.0, 0.45, 0.22, 1), (0.050, 0.016, 0.010, 1), 0.12,
+    ),
+    "storm": (
+        (0.62, 0.80, 1.0), 760, (0.55, 0.72, 1.0), 95, (0.45, 0.88, 1.0), 780,
+        (0.55, 0.55, 1.0), 340, (0.85, 0.92, 1.0), 260,
+        (0.52, 0.72, 1.0), 1900, 0.014, (0.48, 0.64, 0.95, 1), (0.020, 0.030, 0.065, 1), 0.20,
+    ),
 }
 
 # Interior / street bounds so cameras & lights never end up inside/behind solid walls or ceilings
@@ -99,12 +134,299 @@ ROOM_BOUNDS = {
     "climax": ((-3.3, 3.3), (-18.0, 47.0), (0.25, 7.5)),
     "street": ((-8.8, 8.8), (-38.0, 62.0), (0.3, 26.0)),
     "forest": ((-2.5, 2.5), (-24.0, 46.0), (0.3, 20.0)),
+    "m_lab": ((-4.5, 4.5), (-4.0, 31.0), (0.35, 4.8)),
+    "m_sanctum": ((-4.5, 4.5), (-4.0, 31.0), (0.35, 4.8)),
+    "m_throne": ((-4.5, 4.5), (-4.0, 31.0), (0.35, 4.8)),
+    "m_vault": ((-4.5, 4.5), (-4.0, 31.0), (0.35, 4.8)),
+    "m_rooftop": ((-5.5, 5.5), (-6.0, 30.0), (0.4, 6.5)),
+    "m_void": ((-5.5, 5.5), (-6.0, 30.0), (0.4, 6.5)),
+}
+
+LAZY_SET_BUILDERS = {
+    "m_lab": build_m_lab,
+    "m_sanctum": build_m_sanctum,
+    "m_throne": build_m_throne,
+    "m_rooftop": build_m_rooftop,
+    "m_void": build_m_void,
+    "m_vault": build_m_vault,
+}
+
+FX_ALIASES = {
+    "portal": "portal_ring", "portal_ring": "portal_ring",
+    "magic": "magic_ring", "magic_ring": "magic_ring",
+    "storm": "lightning", "lightning": "lightning", "zap": "lightning",
+    "burst": "sparks", "sparks": "sparks",
+    "float": "debris", "debris": "debris",
+    "beam": "reactor_beam", "reactor_beam": "reactor_beam",
+    "hud_glow": "arc_halo", "glow_pulse": "arc_halo", "arc_halo": "arc_halo",
 }
 
 
 def clamp_room(v, set_name):
     (x0, x1), (y0, y1), (z0, z1) = ROOM_BOUNDS.get(set_name, ROOM_BOUNDS["street"])
     return Vector((max(x0, min(x1, v.x)), max(y0, min(y1, v.y)), max(z0, min(z1, v.z))))
+
+
+# ---------------------------------------------------------------------------
+# Prebuilt Marvel 3D FX groups (toggled per frame; never built mid-shot)
+# ---------------------------------------------------------------------------
+
+def _fx_torus(name, R, r, loc, rot, mat, coll, parent=None, segs=48):
+    bpy.ops.mesh.primitive_torus_add(major_radius=R, minor_radius=r, major_segments=segs,
+                                     minor_segments=10, location=(0, 0, 0), rotation=(0, 0, 0))
+    o = bpy.context.active_object
+    o.name = name
+    for p in o.data.polygons:
+        p.use_smooth = True
+    if mat is not None:
+        o.data.materials.append(mat)
+    move_to_collection(o, coll)
+    if parent is not None:
+        o.parent = parent
+    o.location = loc
+    o.rotation_euler = rot
+    return o
+
+
+def _unit_cyl(name, radius, mat, coll):
+    # add_cyl builds a primitive with depth=1.0 and object scale (1,1,1) -> scale.z = length
+    return add_cyl(name, radius, 1.0, (0, 0, 0), mat, coll=coll, vertices=12)
+
+
+def _place_seg(obj, p0, p1, thickness=1.0):
+    d = p1 - p0
+    L = d.length
+    obj.location = (p0 + p1) * 0.5
+    if L > 1e-4:
+        obj.rotation_euler = d.to_track_quat("Z", "Y").to_euler()
+        obj.scale = (thickness, thickness, max(0.01, L))
+
+
+def build_marvel_fx_rig(coll):
+    def em(name, hex_c, s):
+        m = make_mat(name, (0.02, 0.02, 0.03, 1), rough=0.3)
+        from blender_rig_lib import hex_rgba, set_input
+        c = hex_rgba(hex_c)
+        bsdf = m.node_tree.nodes.get("Principled BSDF")
+        set_input(bsdf, ("Emission Color", "Emission"), c)
+        set_input(bsdf, "Emission Strength", s)
+        set_input(bsdf, "Base Color", c)
+        return m
+
+    gold_em = em("fx_gold_em", "#ffbe3d", 18.0)
+    cyan_em = em("fx_cyan_em", "#4de8ff", 20.0)
+    white_cyan = em("fx_white_cyan", "#d8fbff", 34.0)
+    bolt_mat = em("fx_bolt", "#8df2ff", 32.0)
+    spark_mat = em("fx_spark", "#ffc95c", 26.0)
+    rock_mat = make_mat("fx_rock", (0.12, 0.12, 0.15, 1), rough=0.55, metal=0.35)
+
+    groups = {}
+    roots = {}
+
+    # 1. Portal ring (outer gold ring + inner cyan ring + orbiting sparks)
+    proot = add_empty("fx_portal_root", (0, 0, -50), coll)
+    pspin = add_empty("fx_portal_spin", (0, 0, 0), coll, parent=proot)
+    pobjs = [proot, pspin]
+    pobjs.append(_fx_torus("fx_portal_o", 2.05, 0.12, (0, 0, 0), (0, 0, 0), gold_em, coll, parent=proot, segs=64))
+    pobjs.append(_fx_torus("fx_portal_i", 1.82, 0.06, (0, 0, 0.03), (0, 0, 0), cyan_em, coll, parent=proot, segs=64))
+    for k in range(20):
+        a = 2 * math.pi * k / 20
+        b = add_box("fx_portal_sp", (0.10, 0.24, 0.08), (1.95 * math.cos(a), 1.95 * math.sin(a), 0),
+                    gold_em if k % 2 else cyan_em, bevel=0.02, coll=coll, parent=pspin,
+                    rot=(0, 0, a + math.radians(90)))
+        pobjs.append(b)
+    groups["portal_ring"] = pobjs
+    roots["portal_ring"] = (proot, pspin)
+
+    # 2. Magic spell rings (spinning concentric glyph rings in front of caster)
+    mroot = add_empty("fx_magic_root", (0, 0, -50), coll)
+    mspin = add_empty("fx_magic_spin", (0, 0, 0), coll, parent=mroot)
+    mobj = [mroot, mspin]
+    mobj.append(_fx_torus("fx_magic_o", 0.95, 0.035, (0, 0, 0), (0, 0, 0), gold_em, coll, parent=mroot))
+    mobj.append(_fx_torus("fx_magic_m", 0.72, 0.025, (0, 0, 0.02), (0, 0, 0), gold_em, coll, parent=mspin))
+    mobj.append(_fx_torus("fx_magic_i", 0.40, 0.022, (0, 0, 0.03), (0, 0, 0), cyan_em, coll, parent=mroot))
+    for k in range(12):
+        a = 2 * math.pi * k / 12
+        rbox = add_box("fx_magic_rune", (0.07, 0.20, 0.03), (0.83 * math.cos(a), 0.83 * math.sin(a), 0.01),
+                       gold_em, bevel=0.005, coll=coll, parent=mspin, rot=(0, 0, a))
+        mobj.append(rbox)
+    for k in range(4):
+        a = math.pi * k / 4
+        sbox = add_box("fx_magic_spoke", (1.36, 0.03, 0.03), (0, 0, 0.02),
+                       gold_em, bevel=0.005, coll=coll, parent=mroot, rot=(0, 0, a))
+        mobj.append(sbox)
+    groups["magic_ring"] = mobj
+    roots["magic_ring"] = (mroot, mspin)
+
+    # 3. Lightning bolts (10 connected world-space segments)
+    lobjs = [_unit_cyl(f"fx_bolt_{k}", 0.055, bolt_mat, coll) for k in range(10)]
+    groups["lightning"] = lobjs
+
+    # 4. Spark burst (26 emissive orbs)
+    sobjs = [add_sphere(f"fx_spark_{k}", 0.055, (0, 0, -50), spark_mat if k % 3 else cyan_em,
+                        segments=8, coll=coll) for k in range(26)]
+    groups["sparks"] = sobjs
+
+    # 5. Levitating debris arc behind hero
+    dobj = [add_box(f"fx_debris_{k}", (0.24 + 0.07 * (k % 3), 0.20 + 0.06 * ((k + 1) % 3), 0.22),
+                    (0, 0, -50), rock_mat, bevel=0.03, coll=coll) for k in range(14)]
+    groups["debris"] = dobj
+
+    # 6. Repulsor / arc beam (inner white-hot core + outer cyan sheath)
+    broot_core = _unit_cyl("fx_beam_core", 0.075, white_cyan, coll)
+    broot_glow = _unit_cyl("fx_beam_glow", 0.19, cyan_em, coll)
+    groups["reactor_beam"] = [broot_core, broot_glow]
+
+    # 7. Arc halo / HUD energy ring (cyan-gold ring + ticks around hero torso)
+    hroot = add_empty("fx_halo_root", (0, 0, -50), coll)
+    hspin = add_empty("fx_halo_spin", (0, 0, 0), coll, parent=hroot)
+    hobjs = [hroot, hspin]
+    hobjs.append(_fx_torus("fx_halo_o", 1.15, 0.032, (0, 0, 0), (0, 0, 0), cyan_em, coll, parent=hroot, segs=48))
+    hobjs.append(_fx_torus("fx_halo_i", 0.92, 0.022, (0, 0, 0.04), (0, 0, 0), gold_em, coll, parent=hspin, segs=48))
+    for k in range(12):
+        a = 2 * math.pi * k / 12
+        seg = add_box("fx_halo_tick", (0.06, 0.18, 0.03), (1.05 * math.cos(a), 1.05 * math.sin(a), 0.01),
+                      cyan_em if k % 2 else gold_em, bevel=0.008, coll=coll, parent=hspin,
+                      rot=(0, 0, a + math.radians(90)))
+        hobjs.append(seg)
+    groups["arc_halo"] = hobjs
+    roots["arc_halo"] = (hroot, hspin)
+
+    for gname, objs in groups.items():
+        for o in objs:
+            o.hide_render = True
+    return groups, roots
+
+
+def update_marvel_fx(groups, roots, active_fx, i, t_anim, t_glob, hero, ent, cloc, hfwd, hrgt, fx_rng):
+    active = set()
+    for f in active_fx:
+        canon = FX_ALIASES.get(f)
+        if canon:
+            active.add(canon)
+
+    for gname, objs in groups.items():
+        vis = gname in active
+        for o in objs:
+            o.hide_render = not vis
+
+    hp = hero["pos"]
+    chest = hero["chest"]
+    hface = hero.get("face_dir", hfwd)
+    hf2 = Vector((hfwd.x, hfwd.y, 0.0))
+    hf2 = hf2.normalized() if hf2.length > 1e-4 else Vector((0, 1, 0))
+    hr2 = Vector((hrgt.x, hrgt.y, 0.0))
+    hr2 = hr2.normalized() if hr2.length > 1e-4 else Vector((1, 0, 0))
+
+    if "portal_ring" in active:
+        proot, pspin = roots["portal_ring"]
+        # Deterministic anchor (never flips frame-to-frame): behind entity when present, else beside hero
+        if ent is not None:
+            away = ent["pos"] - cloc
+            away.z = 0.0
+            away = away.normalized() if away.length > 1e-4 else hf2
+            base = Vector((ent["pos"].x, ent["pos"].y, 0.0)) + away * 2.4 + hr2 * 0.9
+        else:
+            away = hp - cloc
+            away.z = 0.0
+            away = away.normalized() if away.length > 1e-4 else hf2
+            base = Vector((hp.x, hp.y, 0.0)) + away * 2.4 - hr2 * 2.2
+        base = Vector((base.x, base.y, 2.25))
+        proot.location = base
+        nrm = cloc - base
+        if nrm.length > 1e-4:
+            proot.rotation_euler = nrm.to_track_quat("Z", "Y").to_euler()
+        pspin.rotation_euler = (0, 0, t_glob * 1.7)
+
+    if "magic_ring" in active:
+        mroot, mspin = roots["magic_ring"]
+        # Spell circle floating in front of caster facing the camera (smooth normal, no sign flips)
+        nrm = cloc - chest
+        nrm = nrm.normalized() if nrm.length > 1e-4 else Vector((0, -1, 0))
+        center = chest + nrm * 1.35 + Vector((0, 0, 0.20))
+        mroot.location = center
+        mroot.rotation_euler = nrm.to_track_quat("Z", "Y").to_euler()
+        mspin.rotation_euler = (0, 0, t_anim * 2.6)
+        s = 1.0 + 0.07 * math.sin(t_anim * 7.0)
+        mroot.scale = (s, s, s)
+
+    if "lightning" in active:
+        lobjs = groups["lightning"]
+        # Hold each bolt geometry/target for a ~0.45s strike window (shard-safe, deterministic)
+        strike_id = int(t_glob / 0.45)
+        srng = random.Random(strike_id * 7919 + 17)
+        target_ground = hp + hr2 * 2.4 + hf2 * 1.8
+        if ent is not None and srng.random() < 0.45:
+            target_ground = ent["pos"] + Vector((0, 0, 0.1))
+        top = target_ground + Vector((0, 0, 14.0))
+        pts = []
+        for k in range(11):
+            f = k / 10.0
+            p = top.lerp(target_ground, f)
+            if 0 < k < 10:
+                p = p + Vector((srng.uniform(-1.25, 1.25), srng.uniform(-1.25, 1.25), 0))
+            pts.append(p)
+        for k, ob in enumerate(lobjs):
+            _place_seg(ob, pts[k], pts[k + 1], thickness=srng.uniform(0.8, 1.45))
+
+    if "sparks" in active:
+        sobjs = groups["sparks"]
+        origin = chest + hf2 * 0.85
+        for k, ob in enumerate(sobjs):
+            cyc = (t_glob * 2.2 + k * 0.37) % 1.0
+            ang = k * 2.39996 + t_glob * 1.8
+            el = -0.45 + 1.5 * ((k * 0.61803) % 1.0)
+            rr = 0.35 + cyc * 2.5
+            off = Vector((math.cos(ang) * math.cos(el) * rr,
+                          math.sin(ang) * math.cos(el) * rr,
+                          math.sin(el) * rr - 0.6 * cyc * cyc))
+            ob.location = origin + off
+            sz = max(0.25, 1.15 - cyc)
+            ob.scale = (sz, sz, sz)
+
+    if "debris" in active:
+        dobj = groups["debris"]
+        back_ang = math.atan2(-hf2.y, -hf2.x)
+        for k, ob in enumerate(dobj):
+            ang = back_ang + math.radians(-80 + 160 * (k / 13.0)) + 0.22 * math.sin(t_glob * 0.8 + k)
+            rr = 2.4 + 0.45 * (k % 3)
+            zz = 0.45 + ((k * 0.37 + t_glob * 0.28) % 1.0) * 2.9
+            ob.location = hp + Vector((math.cos(ang) * rr, math.sin(ang) * rr, zz))
+            ob.rotation_euler = (t_glob * 1.2 + k, t_glob * 0.8 + k * 0.5, t_glob * 0.6 + k * 0.3)
+
+    if "reactor_beam" in active:
+        bc, bg = groups["reactor_beam"]
+        arm_r = hero["obj"].get("arm_r") if isinstance(hero.get("obj"), dict) else None
+        if arm_r is not None:
+            palm = arm_r.matrix_world @ Vector((0, 0, -1.12))
+        else:
+            palm = chest + hf2 * 0.8 + hr2 * 0.35
+        if ent is not None and (ent["chest"] - palm).length < 16.0:
+            aim_pt = ent["chest"]
+        else:
+            aim_pt = palm + hf2 * 11.0
+        _place_seg(bc, palm, aim_pt, thickness=1.0 + 0.18 * math.sin(t_glob * 40.0))
+        _place_seg(bg, palm, aim_pt, thickness=1.0 + 0.25 * math.sin(t_glob * 31.0))
+
+    if "arc_halo" in active:
+        hroot, hspin = roots["arc_halo"]
+        pulse_fx = "glow_pulse" in active_fx
+        amp = 0.14 if pulse_fx else 0.05
+        freq = 11.0 if pulse_fx else 4.0
+        s = 1.0 + amp * math.sin(t_glob * freq)
+        hroot.location = chest + Vector((0, 0, -0.10 if pulse_fx else -0.22))
+        if pulse_fx:
+            nrm = cloc - chest
+            nrm = nrm.normalized() if nrm.length > 1e-4 else Vector((0, -1, 0))
+            hroot.rotation_euler = nrm.to_track_quat("Z", "Y").to_euler()
+        else:
+            # Horizontal holographic HUD ring around torso
+            hroot.rotation_euler = (math.radians(8.0 * math.sin(t_glob * 1.6)), 0.0, 0.0)
+        hroot.scale = (s, s, s)
+        hspin.rotation_euler = (0, 0, t_glob * (2.8 if pulse_fx else 1.2))
+
+    lightning_on = "lightning" in active
+    return lightning_on
 
 
 def aim_at(obj, target):
@@ -215,7 +537,8 @@ def main():
     cam_data.dof.focus_object = focus
     cam_data.dof.aperture_blades = 6
 
-    # Sets in isolated collections
+    # Sets in isolated collections (Marvel m_* sets build lazily on first use so
+    # cinematic horror renders never pay for Marvel geometry/shaders).
     builders = {
         "hallway": build_hallway,
         "street": build_street,
@@ -223,16 +546,25 @@ def main():
         "forest": build_forest,
         "climax": build_climax,
     }
+    for name, fn in LAZY_SET_BUILDERS.items():
+        builders[name] = fn
     sets = {}
     for name, fn in builders.items():
         coll = bpy.data.collections.new(f"SET_{name}")
         scene.collection.children.link(coll)
-        info = fn(coll)
-        info["coll_name"] = coll.name
-        sets[name] = info
+        if name in LAZY_SET_BUILDERS:
+            sets[name] = {"coll_name": coll.name, "_built": False}
+        else:
+            info = fn(coll)
+            info["coll_name"] = coll.name
+            info["_built"] = True
+            sets[name] = info
     bpy.context.view_layer.update()
     lc_map = {lc.name: lc for lc in bpy.context.view_layer.layer_collection.children}
     set_lcs = {name: lc_map.get(info["coll_name"]) for name, info in sets.items()}
+    for lc in set_lcs.values():
+        if lc is not None:
+            lc.exclude = True
 
     # Lighting rig (shared across all sets -> no EEVEE shader recompiles)
     rig = build_lighting(scene)
@@ -257,6 +589,11 @@ def main():
     # Hero fallback if spec actors omitted
     if "hero" not in actor_objs:
         actor_objs["hero"] = build_actor("hero", "alex", actors_coll)
+
+    # Prebuilt Marvel 3D FX collection (scene-level, excluded from set collections)
+    fx_coll = bpy.data.collections.new("STORY_FX")
+    scene.collection.children.link(fx_coll)
+    fx_groups, fx_roots = build_marvel_fx_rig(fx_coll)
 
     # Actor per-id phase offsets so characters don't march in lockstep
     phases = {aid: (sum(ord(c) for c in aid) % 17) * 0.37 for aid in actor_objs}
@@ -285,10 +622,19 @@ def main():
         t_anim = t_loc + float(shot.get("t_offset", 0.0))
         t_glob = i / fps_3d
 
-        # --- set collection visibility (only toggle on change) ---
+        # --- set collection visibility (only toggle on change; lazy-build m_* on first use) ---
         set_name = shot.get("set", "hallway")
         if set_name not in sets:
             set_name = "hallway"
+        sinfo = sets[set_name]
+        if not sinfo.get("_built", True):
+            t_b0 = time.time()
+            built_info = LAZY_SET_BUILDERS[set_name](bpy.data.collections[sinfo["coll_name"]]) or {}
+            built_info["coll_name"] = sinfo["coll_name"]
+            built_info["_built"] = True
+            sinfo.update(built_info)
+            bpy.context.view_layer.update()
+            print(f"[blender_story] Lazy-built set {set_name} in {time.time() - t_b0:.2f}s", flush=True)
         if set_name != current_set:
             for sname, lc in set_lcs.items():
                 if lc is not None:
@@ -303,7 +649,7 @@ def main():
         for idx, asp in enumerate(shot.get("actors", [])):
             aid = asp.get("id", "hero")
             if aid not in actor_objs:
-                preset = asp.get("preset", "alex")
+                preset = asp.get("preset") or spec.get("actors", {}).get(aid, "alex")
                 actor_objs[aid] = build_actor(aid, preset, actors_coll)
                 phases[aid] = (sum(ord(c) for c in aid) % 17) * 0.37
             a = actor_objs[aid]
@@ -318,7 +664,12 @@ def main():
             a["root"].scale = (sc, sc, sc)
             action = asp.get("action", shot.get("action", "idle"))
             face = asp.get("face", shot.get("face", "neutral"))
+            r0 = float(asp.get("reveal", shot.get("reveal", 0.0)) or 0.0)
+            r1 = float(asp.get("reveal_end", shot.get("reveal_end", r0)) or 0.0)
+            rev = max(0.0, min(1.0, r0 + (r1 - r0) * u))
+            a["reveal"] = rev
             bounce = apply_pose(a, action, t_anim, face, seed_phase=phases[aid])
+            set_actor_reveal(a, rev)
             a["root"].rotation_euler = (a.get("pitch_x", 0.0), 0.0, rz)
             a["root"].location = (px, py, pz + bounce + a.get("z_off", 0.0))
             fwd = Vector((math.sin(rz), -math.cos(rz), 0.0))
@@ -355,10 +706,19 @@ def main():
         })
         ent_id = shot.get("entity_id") or "entity"
         hero_key = shot.get("hero_id") or "hero"
+        friend_key = shot.get("friend_id") or "friend"
         ent = placed.get(ent_id) or next(
-            (v for k, v in placed.items() if k != hero_key and k in ("entity", "smiler", "stalker", "tall")),
+            (v for k, v in placed.items()
+             if k not in (hero_key, friend_key, "friend") and not k.startswith("friend")
+             and k in ("entity", "smiler", "stalker", "tall")),
             None,
         )
+        if ent is None and set_name.startswith("m_"):
+            ent = next(
+                (v for k, v in placed.items()
+                 if k not in (hero_key, friend_key, "friend") and not k.startswith("friend")),
+                None,
+            )
 
         # --- set animation ---
         if set_name == "hallway":
@@ -372,23 +732,28 @@ def main():
             d = float(shot.get("door_open", 0.05))
             binfo["door_hinge"].rotation_euler.z = math.radians(75.0 * max(0.0, min(1.0, d)))
             bsdf = binfo["screen_mat"].node_tree.nodes.get("Principled BSDF")
-            if shot.get("screen_red") or mood_is_red(shot):
-                col = (1.0, 0.03, 0.02, 1.0)
-                bsdf.inputs["Base Color"].default_value = col
-                if "Emission Color" in bsdf.inputs:
-                    bsdf.inputs["Emission Color"].default_value = col
-                    bsdf.inputs["Emission Strength"].default_value = 8.0
-            else:
-                col = (0.15, 0.6, 1.0, 1.0)
-                bsdf.inputs["Base Color"].default_value = col
-                if "Emission Color" in bsdf.inputs:
-                    bsdf.inputs["Emission Color"].default_value = col
-                    bsdf.inputs["Emission Strength"].default_value = 4.5
+            if bsdf is not None:
+                if shot.get("screen_red") or mood_is_red(shot):
+                    col = (1.0, 0.03, 0.02, 1.0)
+                    bsdf.inputs["Base Color"].default_value = col
+                    if "Emission Color" in bsdf.inputs:
+                        bsdf.inputs["Emission Color"].default_value = col
+                        bsdf.inputs["Emission Strength"].default_value = 8.0
+                else:
+                    col = (0.15, 0.6, 1.0, 1.0)
+                    bsdf.inputs["Base Color"].default_value = col
+                    if "Emission Color" in bsdf.inputs:
+                        bsdf.inputs["Emission Color"].default_value = col
+                        bsdf.inputs["Emission Strength"].default_value = 4.5
         elif set_name == "climax":
             for obj, ex, ey, ez, ph in sets["climax"]["embers"]:
                 zz = ((ez + t_anim * 1.9 + ph) % 7.6) + 0.2
                 obj.location = (ex + 0.35 * math.sin(t_anim * 1.7 + ph), ey + 0.6 * math.cos(t_anim * 0.9 + ph), zz)
                 obj.rotation_euler = (t_anim + ph, t_anim * 0.7, ph)
+        elif set_name == "m_void":
+            for obj, fx0, fy0, fz0, ph in sets["m_void"].get("floaters", []):
+                obj.location = (fx0 + 0.35 * math.sin(t_glob * 0.5 + ph), fy0, fz0 + 0.45 * math.sin(t_glob * 0.9 + ph))
+                obj.rotation_euler = (ph * 0.4 + t_glob * 0.12, ph * 0.7 + t_glob * 0.16, ph + t_glob * 0.1)
 
         # --- camera ---
         c = shot.get("cam", {}) or {}
@@ -442,7 +807,7 @@ def main():
                 ctarget = hp + Vector((0, 0, 1.7)) - hfwd * 4.0
             lens = c.get("lens", 26)
             fstop = c.get("dof", 5.6) if fstop is not False else False
-        elif mode == "door_shot":
+        elif mode == "door_shot" and not set_name.startswith("m_"):
             cloc = Vector((0.7 - 0.35 * u, 25.0 + 6.0 * u, 1.62))
             ctarget = Vector((0.0, 37.6, 1.85))
             lens = c.get("lens", 30)
@@ -592,6 +957,21 @@ def main():
         flash_e = 0.0
         if "flash" in fx and (i - f0) < 2:
             flash_e = 2200.0
+
+        # --- Marvel 3D FX (prebuilt meshes; per-frame visibility & transforms only) ---
+        fx_rng = random.Random(i * 104729 + 616)
+        lightning_on = update_marvel_fx(
+            fx_groups, fx_roots, fx, i, t_anim, t_glob, hero, ent,
+            cloc, hfwd, hrgt, fx_rng,
+        )
+        if lightning_on:
+            strike = hp + hrgt * 2.2 + hfwd * 1.8 + Vector((0, 0, 4.5))
+            lights["flash"].location = clamp_room(strike, set_name)
+            aim_at(lights["flash"], hp + Vector((0, 0, 1.4)))
+            lights["flash"].data.color = (0.55, 0.84, 1.0)
+            flash_e = max(flash_e, 1600.0 * fx_rng.uniform(0.55, 1.35))
+        else:
+            lights["flash"].data.color = (0.8, 0.9, 1.0)
         lights["flash"].data.energy = flash_e
 
         fog_pv.inputs["Density"].default_value = fdens * float(shot.get("fog_scale", 1.0))
@@ -602,7 +982,7 @@ def main():
         if set_name == "hallway":
             for ti, tm in enumerate(sets["hallway"]["tubes"]):
                 bsdf = tm.node_tree.nodes.get("Principled BSDF")
-                if "Emission Strength" in bsdf.inputs:
+                if bsdf is not None and "Emission Strength" in bsdf.inputs:
                     tmult = fl_mult if (ti + int(i // 3)) % 3 != 0 else max(0.25, fl_mult)
                     bsdf.inputs["Emission Strength"].default_value = 5.0 * tmult * hum
 

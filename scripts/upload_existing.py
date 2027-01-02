@@ -1,16 +1,11 @@
-"""Upload an already-rendered video file (committed in the repo or on disk) to YouTube.
+"""Upload an already-rendered Blender 3D video + metadata JSON to YouTube.
 
-This is the "upload a finished sample/final video" path. The daily pipeline renders
-its own video and calls upload_youtube.upload() from make_video; this tiny CLI lets
-the .github/workflows/upload-video.yml workflow upload ANY video + metadata JSON
-that already exist in the repository, using the same YOUTUBE_* secrets.
+Gated by upload_youtube.upload(): only MP4s produced by our strict Blender
+pipeline (with matching render_provenance.json, blender_3d=true metadata, and
+style cinematic/marvel) can be uploaded. Privacy defaults to 'private'.
 
 Usage (from repo root):
-  python scripts/upload_existing.py samples/my_video.mp4 samples/my_metadata.json \
-      [--privacy private|unlisted|public]
-
-metadata.json fields: title, description, tags, category_id, thumbnail_path,
-uses_real_photos. Relative paths are resolved against the repo root.
+  python scripts/upload_existing.py path/to/video.mp4 path/to/metadata.json [--privacy private]
 """
 from __future__ import annotations
 
@@ -25,21 +20,12 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import upload_youtube  # noqa: E402
 
 
-def _resolve_repo_path(value: str | None) -> str | None:
-    if not value:
-        return None
-    p = Path(value)
-    if not p.is_absolute():
-        p = ROOT / p
-    return str(p)
-
-
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Upload an existing video + metadata JSON to YouTube.")
-    ap.add_argument("video", help="Path to the video file (repo-relative or absolute).")
-    ap.add_argument("metadata", help="Path to metadata JSON (repo-relative or absolute).")
-    ap.add_argument("--privacy", default=None,
-                    help="private | unlisted | public (default: UPLOAD_PRIVACY env or private).")
+    ap = argparse.ArgumentParser(description="Upload a Blender 3D video + metadata JSON to YouTube.")
+    ap.add_argument("video", help="Path to the Blender-rendered video file.")
+    ap.add_argument("metadata", help="Path to metadata JSON (must contain blender_3d=true and style cinematic/marvel).")
+    ap.add_argument("--privacy", default="private", choices=["private", "unlisted", "public"],
+                    help="default: private (ignores UPLOAD_PRIVACY env and metadata privacy field).")
     args = ap.parse_args()
 
     video = Path(args.video)
@@ -60,7 +46,7 @@ def main() -> int:
             thumb = ROOT / thumb
         meta["thumbnail_path"] = str(thumb)
 
-    privacy = args.privacy or meta.get("privacy") or None
+    privacy = args.privacy or "private"
     video_id = upload_youtube.upload(meta, privacy)
 
     out_dir = ROOT / "output"
@@ -69,8 +55,8 @@ def main() -> int:
         "video_id": video_id,
         "url": f"https://youtu.be/{video_id}",
         "title": meta.get("title"),
-        "privacy": privacy or "private",
-        "source_video": str(video.relative_to(ROOT)) if str(video).startswith(str(ROOT)) else str(video),
+        "privacy": privacy,
+        "source_video": str(video),
     }
     (out_dir / "uploaded_existing.json").write_text(
         json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")

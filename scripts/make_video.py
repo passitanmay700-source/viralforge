@@ -449,6 +449,13 @@ def make_title(topic: dict, fmt: str = "shorts", topics: list[dict] | None = Non
 
 
 def make_tags(topic: dict, fmt: str = "shorts") -> list[str]:
+    if topic.get("story_premise") == "marvel_universe" or topic.get("theme") == "marvel":
+        words = [w for w in re.findall(r"[A-Za-z]{3,}", (topic.get("title") or "").lower())
+                 if w not in ("with", "from", "that", "this", "aur", "kya", "mein", "tha", "hai")]
+        base = ["marvel theory", "marvel fan theory", "mcu theory", "avengers theory",
+                "doctor doom", "marvel shorts", "superhero theory", "marvel explained", "mcu"]
+        extra = ["shorts"] if fmt == "shorts" else ["marvel long video"]
+        return list(dict.fromkeys(base + words + extra))[:15]
     if topic.get("story_premise") == "cinematic_roblox":
         words = [w for w in re.findall(r"[A-Za-z]{4,}", topic["title"].lower())
                  if w not in ("with", "from", "that", "this")]
@@ -527,6 +534,14 @@ _CATEGORY_HASHTAGS = [
 
 def make_hashtags(topic: dict, fmt: str = "shorts", topics: list[dict] | None = None) -> list[str]:
     """Topic-aware hashtags (max 15): base + matching category/niche tags."""
+    if topic.get("story_premise") == "marvel_universe" or topic.get("theme") == "marvel":
+        base = (["#shorts", "#marvel", "#mcu", "#marveltheory", "#avengers", "#superhero"]
+                if fmt == "shorts" else
+                ["#marvel", "#mcu", "#marveltheory", "#avengers", "#marvelstudios", "#superhero"])
+        for h in ["#doctordoom", "#thor", "#spiderman", "#marvelcomics", "#fanmade", "#3danimation", "#blender3d"]:
+            if h not in base:
+                base.append(h)
+        return base[:15]
     if topic.get("story_premise") == "cinematic_roblox":
         base = (["#shorts", "#roblox", "#robloxhorror", "#robloxstory", "#creepyroblox", "#scarystory"]
                 if fmt == "shorts" else
@@ -584,6 +599,21 @@ def build_chapters(topics: list[dict], total_dur: float) -> str:
 
 def make_description(topic: dict, script: str, fmt: str = "shorts", topics: list[dict] | None = None,
                      image_sources: list[str] | None = None, chapters: str = "") -> str:
+    if topic.get("story_premise") == "marvel_universe" or topic.get("theme") == "marvel":
+        if fmt == "long":
+            head = f"{topic['title']}\n\nOriginal fan-made Marvel-universe theory compilation in 3D cinematic style.\n\n"
+        else:
+            head = f"{topic['title']}\n\nOriginal fan-made Marvel-universe theory short in 3D cinematic style.\n\n"
+        tail = (
+            "\nAbout this video: Original fan-made theory/speculation story. Characters, sets, FX, camera, "
+            "music and voiceover were generated/rendered for this channel using Blender 3D and original scripts.\n"
+            "No movie clips, no copyrighted images, no copyrighted music, and no official Marvel/Disney assets were used.\n"
+            "Disclaimer: Fan-made and not affiliated with, endorsed by, or sponsored by Marvel, Disney, or any studio. "
+            "Marvel character names are used for commentary/fan-theory discussion only.\n"
+        )
+        hashtags = " ".join(make_hashtags(topic, fmt, topics))
+        chap_block = (chapters + "\n\n") if chapters else ""
+        return f"{head}{tail}\n{chap_block}{hashtags}"
     if topic.get("story_premise") == "cinematic_roblox":
         if fmt == "long":
             head = f"{topic['title']}\n\nAn original multi-chapter 3D animated Roblox-style horror compilation.\n\n"
@@ -897,21 +927,46 @@ def _cinematic_chapters_text(workdir: Path, total_dur: float) -> str:
     return "\n".join(["Chapters:"] + [f"{_fmt_ts(tsec)} {label}" for tsec, label in kept])
 
 
-def make_video(topic: dict, fmt: str = "shorts", topics: list[dict] | None = None, style: str = "cartoon") -> dict:
+def make_video(topic: dict, fmt: str = "shorts", topics: list[dict] | None = None, style: str = "cinematic") -> dict:
     """Render one video. fmt='shorts' (9:16) or fmt='long' (16:9 multi-chapter compilation).
 
-    style='cinematic' (flagship): full-3D Blender EEVEE horror scenes with realistic lighting,
-      materials and VFX, post color grade, HUD typography, horror score and neural narration.
-    style='cartoon': 2D cartoon via the story-animation-studio engine.
-    style='stickman'/'roblox': 2D sprite engine with prebuilt Blender character sprites.
-    style='slides': photo + zoompan slides (legacy fallback).
+    style='cinematic' (flagship): full-3D Blender EEVEE Roblox-style horror scenes.
+    style='marvel': full-3D Blender EEVEE Marvel-universe fan-theory scenes.
+    style='mix': alternate 3D styles (cinematic/marvel) per scheduler decision.
+
+    Non-3D styles (2D cartoon, roblox sprites, stickman, slides) are fully disabled and raise.
     """
-    if style in ("cinematic", "roblox_cinematic"):
-        from cinematic_roblox import render_cinematic_video
-        cid = str(topic.get("cinematic_id") or "story")
-        workdir = OUT / f"cine_{fmt}_{cid}_{int(time.time() * 1000)}"
-        voice = os.getenv("CINEMATIC_NARRATOR_VOICE") or pick_voice()
-        render_cinematic_video("", _clean_title(topic), fmt, voice, workdir=workdir, topic=topic)
+    style = (style or "cinematic").strip().lower()
+    if style not in ("cinematic", "marvel", "mix", "roblox_cinematic"):
+        raise RuntimeError(
+            f"Non-3D style {style!r} is disabled. Only Blender 3D styles 'cinematic' and 'marvel' are supported."
+        )
+    if style == "roblox_cinematic":
+        style = "cinematic"
+    topic = dict(topic or {})
+    if style == "mix":
+        style = "marvel" if topic.get("theme") == "marvel" else "cinematic"
+    if style == "marvel":
+        topic.setdefault("theme", "marvel")
+        topic.setdefault("story_premise", "marvel_universe")
+        topic["style"] = "marvel"
+    else:
+        topic.setdefault("style", "cinematic")
+
+    if style in ("cinematic", "marvel"):
+        if style == "marvel":
+            from marvel_universe import render_marvel_video as _render
+            cid = str(topic.get("cinematic_id") or "marvel")
+            workdir = OUT / f"marvel_{fmt}_{cid}_{int(time.time() * 1000)}"
+            voice = os.getenv("MARVEL_NARRATOR_VOICE") or "hi-IN-SwaraNeural"
+            _render("", _clean_title(topic), fmt, voice, workdir=workdir, topic=topic)
+        else:
+            from cinematic_roblox import render_cinematic_video
+            cid = str(topic.get("cinematic_id") or "story")
+            workdir = OUT / f"cine_{fmt}_{cid}_{int(time.time() * 1000)}"
+            voice = os.getenv("CINEMATIC_NARRATOR_VOICE") or pick_voice()
+            render_cinematic_video("", _clean_title(topic), fmt, voice, workdir=workdir, topic=topic)
+
         video = workdir / "video.mp4"
         thumb = workdir / "thumbnail.jpg"
         thumbnail_path = str(thumb) if thumb.exists() else None
@@ -922,19 +977,22 @@ def make_video(topic: dict, fmt: str = "shorts", topics: list[dict] | None = Non
         chapters = _cinematic_chapters_text(workdir, dur) if fmt == "long" else ""
         hashtags = make_hashtags(topic, fmt, [topic])
         tags = list(dict.fromkeys(make_tags(topic, fmt) + [h.lstrip("#") for h in hashtags]))[:15]
+        title = make_title(topic, fmt, [topic])
         meta = {
             "format": fmt,
             "style": style,
+            "theme": "marvel" if style == "marvel" else "horror",
+            "blender_3d": True,
             "uses_real_photos": False,
             "voice": voice,
-            "title": make_title(topic, fmt, [topic]),
+            "title": title,
             "description": make_description(topic, script, fmt, [topic], image_sources=None, chapters=chapters),
             "hashtags": hashtags,
             "chapters": chapters,
-            "lint_warnings": lint_title_thumb(make_title(topic, fmt, [topic]), ""),
+            "lint_warnings": lint_title_thumb(title, ""),
             "image_sources": image_sources,
             "tags": tags,
-            "category_id": "20",  # Gaming (Roblox-style horror)
+            "category_id": "24" if style == "marvel" else "20",
             "script": script,
             "script_words": len(script.split()),
             "duration": round(dur, 2),
@@ -947,64 +1005,10 @@ def make_video(topic: dict, fmt: str = "shorts", topics: list[dict] | None = Non
         (OUT / "metadata.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
         return meta
 
-    script = build_script(topic, fmt, topics)
-    workdir = OUT / f"latest_{fmt}"
-    voice = pick_voice()
-    if style == "cartoon":
-        from cartoon import render_cartoon_video
-        video = render_cartoon_video(script, _clean_title(topic)[:70], fmt, voice)
-        thumbs = sorted(video.parent.glob("thumbnail_*.jpg"))
-        thumbnail_path = str(thumbs[0]) if thumbs else None
-        image_sources = []
-    elif style in ("stickman", "roblox"):
-        from stickman import render_stickman_video
-        video = render_stickman_video(script, _clean_title(topic)[:70], fmt, voice, kind=style, workdir=workdir,
-                                      town=bool(topic.get("town")))
-        thumb = workdir / "thumbnail.jpg"
-        thumbnail_path = str(thumb) if thumb.exists() else None
-        image_sources = []
-    else:
-        video = render_video(topic, script, workdir, voice=voice, fmt=fmt)
-        thumbnail_path = None
-        if fmt == "long":
-            # Clickable thumbnail for long videos: big title over the first scene photo
-            thumb = workdir / "thumbnail.jpg"  # JPEG keeps thumbnails well under YouTube's 2MB limit
-            first_img = workdir / "img_00.jpg"
-            render_slide(_thumb_phrase(_clean_title(topic)), 0, 1, topic, thumb, size=(1280, 720),
-                         bg_image=first_img if first_img.exists() else None)
-            thumbnail_path = str(thumb)
-        sources_file = workdir / "image_sources.json"
-        image_sources = json.loads(sources_file.read_text(encoding="utf-8")) if sources_file.exists() else []
-    chapters = ""
-    if fmt == "long" and topics and len(topics) > 1:
-        chapters = build_chapters(topics, probe_duration(video, script))
-    hashtags = make_hashtags(topic, fmt, topics)
-    tags = list(dict.fromkeys(make_tags(topic, fmt) + [h.lstrip("#") for h in hashtags]))[:15]
-    meta = {
-        "format": fmt,
-        "style": style,
-        "uses_real_photos": style == "slides",
-        "voice": voice,
-        "title": make_title(topic, fmt, topics),
-        "description": make_description(topic, script, fmt, topics, image_sources=image_sources, chapters=chapters),
-        "hashtags": hashtags,
-        "chapters": chapters,
-        "lint_warnings": lint_title_thumb(make_title(topic, fmt, topics), _thumb_phrase(_clean_title(topic))),
-        "image_sources": image_sources,
-        "tags": tags,
-        "category_id": "24",  # Entertainment (channel positioning)
-        "script": script,
-        "script_words": len(script.split()),
-        "thumbnail_path": thumbnail_path,
-        "video_path": str(video),
-        "topic": topic,
-        "topics": topics or [topic],
-    }
-    (OUT / f"metadata_{fmt}.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
-    (OUT / "metadata.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
-    return meta
-
+    raise RuntimeError(
+        f"Non-3D style {style!r} is disabled. Only Blender 3D styles 'cinematic' and 'marvel' are supported."
+    )
 
 if __name__ == "__main__":
     from trend_scan import pick_topic
-    print(json.dumps(make_video(pick_topic()), indent=2, ensure_ascii=False))
+    print(json.dumps(make_video(pick_topic(), style="cinematic"), indent=2, ensure_ascii=False))

@@ -7,8 +7,9 @@ full-res hook stack / PLAYER HUD / server clock / kinetic captions / TBC cards),
 procedural horror score + SFX + voice mix (cine_audio.py) muxed via ffmpeg.
 
 Produces both 9:16 Shorts and 16:9 Long videos (long chains chapters of original
-invented horror stories with PART cards and a final TO BE CONTINUED card).
-Safe fallback procedural 3D-style renderer is used if Blender is unavailable.
+invented horror or Marvel fan-theory stories with PART cards and a final TO BE
+CONTINUED card). Strictly Blender 3D by default: missing/partial Blender renders
+raise instead of falling back to 2D frames or nearest-frame fills.
 """
 from __future__ import annotations
 
@@ -235,6 +236,8 @@ def _run_blender_monitor(cmd: list, env: dict, hard_deadline: float, label: str)
             q.put(None)
 
     threading.Thread(target=_reader, args=(proc.stdout,), daemon=True).start()
+    from collections import deque
+    tail_lines = deque(maxlen=80)
     eof = False
     timed_out = False
     grace_stopped = False
@@ -282,18 +285,22 @@ def _run_blender_monitor(cmd: list, env: dict, hard_deadline: float, label: str)
                 break
             continue
         line_s = line.rstrip()
+        if line_s.strip():
+            tail_lines.append(line_s)
+            print(f"[blender:{label}] {line_s}", flush=True)
         if "DONE rendered" in line_s or "[blender_story] DONE" in line_s:
             done_at = time.time()
-        if (line_s.startswith("PROGRESS") or "DONE" in line_s or "engine" in line_s
-                or "Error" in line_s or "Traceback" in line_s or "Exception" in line_s):
-            print(f"[blender:{label}] {line_s}", flush=True)
     try:
         rc = proc.wait(timeout=60)
     except Exception:
         rc = proc.poll() if proc.poll() is not None else -9
     if grace_stopped:
         return 0
-    return -9 if timed_out else rc
+    final_rc = -9 if timed_out else rc
+    if final_rc != 0:
+        print(f"[cinematic:{label}] Blender FAILED rc={final_rc} (timed_out={timed_out}); last {len(tail_lines)} log lines:\n"
+              + "\n".join(tail_lines), flush=True)
+    return final_rc
 
 
 def _choose_render_shards(n_frames: int) -> tuple[int, int]:
@@ -404,18 +411,29 @@ def _trim_silence(pcm: np.ndarray, thresh: float = 0.006) -> np.ndarray:
     return out
 
 
-def prepare_voices(beat_refs: list[dict], voice: str, voice_dir: Path) -> list[dict]:
-    """Synthesize all beat lines in parallel (cached) and return per-beat voice info."""
+def prepare_voices(beat_refs: list[dict], voice: str, voice_dir: Path, theme: str = "horror") -> list[dict]:
+    """Synthesize all beat lines in parallel (cached) and return per-beat voice info.
+
+    Strict audio policy: never substitute silent timing pads. If every TTS candidate
+    fails or decodes to near-silence, raise RuntimeError so nothing is uploaded.
+    """
     from make_video import tts_save, find_tool, clean_for_tts
 
     ffmpeg = find_tool("ffmpeg")
     if not ffmpeg:
         raise RuntimeError("ffmpeg not found (needed for cinematic audio).")
     voice_dir.mkdir(parents=True, exist_ok=True)
-    ent_voice = os.getenv("CINEMATIC_ENTITY_VOICE", "en-US-ChristopherNeural")
-    narr_voice = os.getenv("CINEMATIC_NARRATOR_VOICE", voice)
-    rate_n = os.getenv("CINEMATIC_TTS_RATE", "-2%")
-    rate_e = os.getenv("CINEMATIC_ENTITY_RATE", "-4%")
+    is_marvel = (theme == "marvel")
+    if is_marvel:
+        ent_voice = os.getenv("MARVEL_ENTITY_VOICE") or os.getenv("MARVEL_NARRATOR_VOICE", "hi-IN-SwaraNeural")
+        narr_voice = os.getenv("MARVEL_NARRATOR_VOICE", "hi-IN-SwaraNeural")
+        rate_n = os.getenv("MARVEL_TTS_RATE", "+8%")
+        rate_e = os.getenv("MARVEL_ENTITY_RATE", "+0%")
+    else:
+        ent_voice = os.getenv("CINEMATIC_ENTITY_VOICE", "en-US-ChristopherNeural")
+        narr_voice = os.getenv("CINEMATIC_NARRATOR_VOICE", voice)
+        rate_n = os.getenv("CINEMATIC_TTS_RATE", "-2%")
+        rate_e = os.getenv("CINEMATIC_ENTITY_RATE", "-4%")
 
     jobs = []
     for idx, ref in enumerate(beat_refs):
@@ -423,12 +441,26 @@ def prepare_voices(beat_refs: list[dict], voice: str, voice_dir: Path) -> list[d
         is_ent = b.get("voice") == "entity"
         v = ent_voice if is_ent else narr_voice
         rate = rate_e if is_ent else rate_n
-        text = clean_for_tts(b["text"])
-        h = hashlib.sha256(f"{text}|{v}|{rate}".encode("utf-8")).hexdigest()[:12]
+        raw_line = b.get("tts") or b["text"]
+        text = clean_for_tts(raw_line)
+        roman_text = clean_for_tts(b["text"])
+        # Ordered (voice, text, rate) fallback chain; first success wins.
+        cands: list[tuple[str, str, str]] = []
+        for cand in ([(v, text, rate)] if not is_marvel else [
+            (v, text, rate),
+            (narr_voice, roman_text, rate_n),
+            ("en-IN-NeerjaNeural", roman_text, rate_n),
+            ("hi-IN-MadhurNeural", text, rate),
+            (narr_voice, text, "+4%"),
+        ]):
+            if cand not in cands and cand[1]:
+                cands.append(cand)
+        h_src = "|".join(f"{cv}|{ct}|{cr}" for cv, ct, cr in cands)
+        h = hashlib.sha256(h_src.encode("utf-8")).hexdigest()[:12]
         stem = voice_dir / f"bv_{idx:03d}_{h}"
         jobs.append({
-            "idx": idx, "text": text, "voice": v, "fallback_voice": narr_voice, "rate": rate,
-            "is_ent": is_ent, "mp3": stem.with_suffix(".mp3"), "npy": stem.with_suffix(".npy"),
+            "idx": idx, "cands": cands, "is_ent": is_ent,
+            "mp3": stem.with_suffix(".mp3"), "npy": stem.with_suffix(".npy"),
             "meta": Path(str(stem) + ".json"), "kind": "entity" if is_ent else "narrator",
         })
 
@@ -436,25 +468,32 @@ def prepare_voices(beat_refs: list[dict], voice: str, voice_dir: Path) -> list[d
         if j["meta"].exists() and j["npy"].exists():
             try:
                 m = json.loads(j["meta"].read_text(encoding="utf-8"))
-                return j["idx"], np.load(j["npy"]), float(m["speech_dur"]), j["kind"], True
+                pcm_c = np.load(j["npy"])
+                if len(pcm_c) > SR * 0.2 and float(np.max(np.abs(pcm_c))) > 0.01:
+                    return j["idx"], pcm_c, float(m["speech_dur"]), j["kind"], True
             except Exception:
                 pass
         ok = False
-        for vv in ([j["voice"], j["fallback_voice"]] if j["voice"] != j["fallback_voice"] else [j["voice"]]):
+        last_err = ""
+        for ci, (vv, tt, rr) in enumerate(j["cands"]):
+            mp3_c = j["mp3"] if ci == 0 else Path(f"{j['mp3'].with_suffix('')}_c{ci}.mp3")
             try:
-                if not j["mp3"].exists() or j["mp3"].stat().st_size < 256:
+                if not mp3_c.exists() or mp3_c.stat().st_size < 256:
                     eleven_fmt = None if os.getenv("CINEMATIC_ELEVENLABS") == "1" else "cinematic"
-                    tts_save(j["text"], vv, j["mp3"], rate=j["rate"], fmt=eleven_fmt)
-                pcm = _trim_silence(_decode_mp3_pcm(j["mp3"], ffmpeg))
-                if len(pcm) > SR * 0.25:
+                    tts_save(tt, vv, mp3_c, rate=rr, fmt=eleven_fmt)
+                pcm_c = _trim_silence(_decode_mp3_pcm(mp3_c, ffmpeg))
+                if len(pcm_c) > SR * 0.25 and float(np.max(np.abs(pcm_c))) > 0.01:
+                    pcm = pcm_c
                     ok = True
+                    if ci > 0:
+                        print(f"[cinematic] TTS fallback candidate #{ci} ({vv}) succeeded for beat {j['idx']}", flush=True)
                     break
+                last_err = f"decoded audio too short/quiet ({vv}, len={len(pcm_c)})"
             except Exception as e:
-                print(f"[cinematic] TTS attempt failed ({vv}): {str(e)[:160]}", flush=True)
+                last_err = f"{vv}: {str(e)[:200]}"
+                print(f"[cinematic] TTS attempt failed for beat {j['idx']} ({vv}): {last_err}", flush=True)
         if not ok:
-            est = max(1.2, len(j["text"].split()) * 0.36)
-            pcm = np.zeros(int(est * SR), dtype=np.float32)
-            print(f"[cinematic] WARNING: TTS unavailable for beat {j['idx']}, using silent timing pad.", flush=True)
+            raise RuntimeError(f"TTS failed for beat {j['idx']} after all candidates; refusing silent audio pad. Last error: {last_err}")
         sd = len(pcm) / float(SR)
         try:
             np.save(j["npy"], pcm)
@@ -489,6 +528,12 @@ HERO_BOX = {
     "street": (-3.3, 3.3, -11.0, 32.0),
     "forest": (-1.4, 1.4, -10.0, 26.0),
     "climax": (-1.5, 1.5, 5.0, 25.0),
+    "m_lab": (-3.0, 3.0, 4.0, 26.0),
+    "m_sanctum": (-2.6, 2.6, 4.0, 26.0),
+    "m_throne": (-3.0, 3.0, 4.0, 26.0),
+    "m_rooftop": (-3.4, 3.4, 4.0, 26.0),
+    "m_void": (-3.4, 3.4, 4.0, 26.0),
+    "m_vault": (-3.0, 3.0, 4.0, 26.0),
 }
 ENT_BOX = {
     "hallway": (-1.85, 1.85, 2.0, 35.5),
@@ -496,6 +541,12 @@ ENT_BOX = {
     "street": (-3.4, 3.4, -14.0, 36.0),
     "forest": (-1.5, 1.5, -14.0, 30.0),
     "climax": (-1.6, 1.6, 4.0, 29.0),
+    "m_lab": (-3.2, 3.2, 3.0, 27.5),
+    "m_sanctum": (-2.8, 2.8, 3.0, 27.5),
+    "m_throne": (-3.2, 3.2, 3.0, 27.5),
+    "m_rooftop": (-3.5, 3.5, 3.0, 27.5),
+    "m_void": (-3.5, 3.5, 3.0, 27.5),
+    "m_vault": (-3.2, 3.2, 3.0, 27.5),
 }
 CAM_BOX = {
     "hallway": (-2.35, 2.35, -8.0, 35.8, 0.32, 3.68),
@@ -503,6 +554,12 @@ CAM_BOX = {
     "street": (-6.1, 6.1, -30.0, 55.0, 0.35, 24.0),
     "forest": (-2.2, 2.2, -20.0, 42.0, 0.4, 18.0),
     "climax": (-3.1, 3.1, -14.0, 31.5, 0.35, 7.2),
+    "m_lab": (-4.4, 4.4, -4.0, 30.5, 0.35, 4.8),
+    "m_sanctum": (-4.4, 4.4, -4.0, 30.5, 0.35, 4.8),
+    "m_throne": (-4.4, 4.4, -4.0, 30.5, 0.35, 4.8),
+    "m_rooftop": (-5.4, 5.4, -5.5, 29.5, 0.4, 6.4),
+    "m_void": (-5.4, 5.4, -5.5, 29.5, 0.4, 6.4),
+    "m_vault": (-4.4, 4.4, -4.0, 30.5, 0.35, 4.8),
 }
 
 CARS = [(-5.2, 6.0), (5.3, 20.0), (-5.4, -12.0), (5.1, 34.0)]
@@ -634,8 +691,22 @@ def _story_by_id(cid: str) -> dict | None:
     return None
 
 
+def _marvel_role_presets(ch: dict, topic: dict | None) -> dict:
+    """Resolve hero/villain/friend preset names for one Marvel chapter."""
+    tsrc = topic or {}
+    return {
+        "hero": tsrc.get("hero_preset") or ch.get("hero_preset") or "iron_hero",
+        "entity": tsrc.get("villain_preset") or ch.get("villain_preset") or "doom_lord",
+        "friend": tsrc.get("friend_preset") or ch.get("friend_preset") or "star_hero",
+        "smiler": tsrc.get("villain_preset") or ch.get("villain_preset") or "doom_lord",
+    }
+
+
 def select_chapters(topic: dict | None, fmt: str) -> list[dict]:
     topic = topic or {}
+    if topic.get("theme") == "marvel" or topic.get("story_premise") == "marvel_universe":
+        from marvel_stories import select_marvel_chapters
+        return select_marvel_chapters(topic, fmt)
     n_ch = 1 if fmt != "long" else max(1, int(os.getenv("CINEMATIC_LONG_CHAPTERS", "4")))
     start_story = None
     if topic.get("cinematic_id"):
@@ -714,9 +785,15 @@ def plan_beat_actors(b: dict, set_name: str, prev: dict | None, rng: random.Rand
     action = b.get("action", "idle")
     face = b.get("face", "neutral")
     txt = (b.get("text") or "").lower()
-    ent_flag = bool(b.get("entity")) or kind in ("chase", "climax") or action in ("chase", "reach") and b.get("entity")
+    is_m = set_name.startswith("m_")
+    ent_flag = bool(b.get("entity")) or bool(b.get("villain")) or kind in ("chase", "climax") or action in ("chase", "reach") and b.get("entity")
     has_ent = ent_flag
-    ent_scale = 1.30 if (kind in ("chase", "climax") or action == "chase") else 1.22
+    if is_m:
+        ent_scale = float(b.get("ent_scale", 1.16))
+        if kind == "chase" and "ent_scale" not in b:
+            ent_scale = 1.22
+    else:
+        ent_scale = 1.30 if (kind in ("chase", "climax") or action == "chase") else 1.22
     if ent_id == "smiler":
         ent_scale *= 0.92
 
@@ -739,6 +816,9 @@ def plan_beat_actors(b: dict, set_name: str, prev: dict | None, rng: random.Rand
             hx0, hy0 = rng.uniform(-0.9, 0.9), rng.uniform(4.0, 14.0)
         elif set_name == "climax":
             hx0, hy0 = rng.uniform(-0.9, 0.9), rng.uniform(12.0, 17.0)
+        elif is_m:
+            hx0 = rng.uniform(-1.5, 1.5)
+            hy0 = rng.uniform(10.0, 20.0)
         else:
             hy0 = rng.uniform(4.0, 12.0)
     hx0, hy0, _ = clamp_actor_xy(hx0, hy0, set_name, "hero")
@@ -754,13 +834,15 @@ def plan_beat_actors(b: dict, set_name: str, prev: dict | None, rng: random.Rand
         travel = rng.uniform(0.3, 1.1)
 
     # Direction choice (corridors along Y)
-    if set_name in ("hallway", "climax"):
+    if set_name in ("hallway", "climax") or is_m:
         dir_sign = 1.0 if rng.random() < 0.68 else -1.0
         if kind == "hook":
             dir_sign = 1.0
         # Fleeing from entity -> run away from entity direction
         fdir = (rng.uniform(-0.14, 0.14), dir_sign, 0.0)
         fdir = norm(fdir)
+        if is_m and not (action in ("run", "chase") or kind == "chase"):
+            travel = min(travel, 1.5)
     elif set_name == "bedroom":
         # Small movements around rug; face monitor or door depending on text
         if any(k in txt for k in ("door", "knock", "opened", "handle")):
@@ -799,7 +881,7 @@ def plan_beat_actors(b: dict, set_name: str, prev: dict | None, rng: random.Rand
         behind_txt = "behind" in txt
         # Basis: hero facing reference (toward travel if moving fast else toward corridor +Y/door)
         ref_yaw = hero_yaw if (action in ("run", "walk", "chase") or kind == "chase") else (
-            180.0 if set_name in ("hallway", "climax", "street", "forest") else yaw_toward(2.3 - hx_m, 4.09 - hy_m))
+            180.0 if (set_name in ("hallway", "climax", "street", "forest") or is_m) else yaw_toward(2.3 - hx_m, 4.09 - hy_m))
         rf = fwd_from_yaw(ref_yaw)
         rr = rgt_from_yaw(ref_yaw)
 
@@ -835,8 +917,12 @@ def plan_beat_actors(b: dict, set_name: str, prev: dict | None, rng: random.Rand
                 # Put entity down the corridor toward red door (+Y) or door itself for door shots
                 place_yaw = 180.0 if rng.random() < 0.75 else 0.0
             rf = fwd_from_yaw(place_yaw)
-            dist0 = rng.uniform(6.2, 9.5)
-            dist1 = max(3.8, dist0 - rng.uniform(0.8, 2.0))
+            if is_m:
+                dist0 = rng.uniform(4.8, 7.2)
+                dist1 = max(3.2, dist0 - rng.uniform(0.6, 1.6))
+            else:
+                dist0 = rng.uniform(6.2, 9.5)
+                dist1 = max(3.8, dist0 - rng.uniform(0.8, 2.0))
             ex0 = hx_m + rf[0] * dist0 + rr[0] * rng.uniform(-1.0, 1.0)
             ey0 = hy_m + rf[1] * dist0 + rr[1] * rng.uniform(-1.0, 1.0)
             ex0, ey0, _ = clamp_actor_xy(ex0, ey0, set_name, "entity")
@@ -844,9 +930,17 @@ def plan_beat_actors(b: dict, set_name: str, prev: dict | None, rng: random.Rand
             ey1 = hy_m + rf[1] * dist1 + rr[1] * rng.uniform(-0.7, 0.7)
             ex1, ey1, _ = clamp_actor_xy(ex1, ey1, set_name, "entity")
             e_yaw = yaw_toward(hx_m - ex0, hy_m - ey0)
-            ent_act = "chase" if kind == "climax" else ("reach" if action == "reach" else (
-                action if action in ("point", "stand_stare", "walk") else "stand_stare"))
-            ent_face = "angry" if kind in ("chase", "climax", "reveal") else "neutral"
+            if is_m:
+                m_ent_acts = ("point", "stand_stare", "walk", "reach", "hammer_strike", "hammer_raise",
+                              "power_up", "cast", "sorcery", "repulsor", "blast", "unmask", "reveal",
+                              "kneel", "point_sky", "idle", "shock")
+                default_ea = "chase" if kind == "chase" else (action if action in m_ent_acts else "stand_stare")
+                ent_act = b.get("ent_action") or default_ea
+                ent_face = b.get("ent_face") or ("angry" if kind in ("chase", "climax") else "neutral")
+            else:
+                ent_act = "chase" if kind == "climax" else ("reach" if action == "reach" else (
+                    action if action in ("point", "stand_stare", "walk") else "stand_stare"))
+                ent_face = "angry" if kind in ("chase", "climax", "reveal") else "neutral"
             # Hero faces entity (or away if running scared)
             if action in ("run", "cower") and kind != "climax":
                 hero_yaw = yaw_toward(ex0 - hx0, ey0 - hy0) + (180.0 if action == "run" else 0.0)
@@ -862,12 +956,13 @@ def plan_beat_actors(b: dict, set_name: str, prev: dict | None, rng: random.Rand
         e_yaw = hero_yaw
 
     h_r1 = unwrap_yaw(hero_yaw, hero_yaw + rng.uniform(-22, 22)) if hero_act in ("turn", "look_back") else hero_yaw + rng.uniform(-4, 4)
+    hero_sc = round(float(b.get("hero_scale", 1.0)), 3) if is_m else 1.0
     tracks["hero"] = _actor_entry("hero", (hx0, hy0, 0.0), (hx1, hy1, 0.0), hero_yaw, h_r1,
-                                  hero_act, face, scale=1.0)
+                                  hero_act, face, scale=hero_sc)
 
     # Optional friend presence for non-entity social/server beats
-    has_friend = (not has_ent and kind in ("establish", "tension", "hud") and rng.random() < 0.38
-                  and set_name in ("hallway", "street", "forest", "climax"))
+    has_friend = ((bool(b.get("friend")) or (not has_ent and kind in ("establish", "tension", "hud") and rng.random() < 0.38))
+                  and (set_name in ("hallway", "street", "forest", "climax") or is_m))
     if has_friend:
         rr = rgt_from_yaw(hero_yaw)
         fx0 = hx0 + rr[0] * 1.85 + (hx1 - hx0) * 0.0
@@ -875,9 +970,11 @@ def plan_beat_actors(b: dict, set_name: str, prev: dict | None, rng: random.Rand
         fx0, fy0, _ = clamp_actor_xy(fx0, fy0, set_name, "entity")
         fx1, fy1, _ = clamp_actor_xy(fx0 + (hx1 - hx0), fy0 + (hy1 - hy0), set_name, "entity")
         f_act = "run" if hero_act == "run" else ("cower" if hero_act == "cower" else "idle")
+        f_face = "scared" if face in ("scared", "shocked") else ("happy" if face == "happy" else "neutral")
+        if is_m:
+            f_act = b.get("friend_action") or ("cast" if b.get("action") in ("cast", "magic") else f_act)
         tracks["friend"] = _actor_entry("friend", (fx0, fy0, 0.0), (fx1, fy1, 0.0),
-                                        hero_yaw, hero_yaw + rng.uniform(-15, 15), f_act,
-                                        "scared" if face in ("scared", "shocked") else "neutral", 1.0)
+                                        hero_yaw, hero_yaw + rng.uniform(-15, 15), f_act, f_face, 1.0)
 
     hero_l1 = (hx1, hy1, 0.0)
     return {
@@ -1163,83 +1260,6 @@ def door_at(b: dict, w: float) -> float:
 
 
 # ---------------------------------------------------------------------------
-# Fallback procedural 3D-style renderer (only if Blender unavailable/fails fully)
-# ---------------------------------------------------------------------------
-
-MOOD_PAL = {
-    "cold": ((24, 34, 50), (58, 76, 105), (150, 200, 255)),
-    "blue": ((18, 30, 64), (44, 70, 130), (120, 175, 255)),
-    "red": ((58, 8, 10), (135, 22, 20), (255, 75, 45)),
-    "sodium": ((40, 28, 16), (98, 66, 30), (255, 185, 95)),
-    "green": ((16, 40, 24), (42, 95, 54), (130, 255, 155)),
-    "sick": ((30, 42, 18), (74, 100, 40), (190, 255, 120)),
-    "mono": ((24, 26, 30), (64, 68, 76), (210, 220, 235)),
-}
-
-
-def _fallback_frame(spec_shot, u, i, fps_3d, w, h) -> Image.Image:
-    mood = spec_shot.get("mood", "cold")
-    bg_c, wall_c, acc_c = MOOD_PAL.get(mood, MOOD_PAL["cold"])
-    im = Image.new("RGB", (w, h), bg_c)
-    d = ImageDraw.Draw(im)
-    # Perspective corridor / room
-    vx, vy = int(w * 0.5), int(h * 0.44)
-    d.polygon([(0, h), (w, h), (int(w * 0.66), vy), (int(w * 0.34), vy)], fill=tuple(max(0, c - 8) for c in wall_c))
-    d.polygon([(0, 0), (int(w * 0.34), vy), (int(w * 0.34), vy), (0, h)], fill=wall_c)
-    d.polygon([(w, 0), (int(w * 0.66), vy), (w, h), (w, 0)], fill=wall_c)
-    # Floor perspective lines
-    for k in range(-6, 7):
-        d.line([(vx + k * w * 0.025, vy), (w * 0.5 + k * w * 0.14, h)], fill=tuple(min(255, c + 14) for c in wall_c), width=2)
-    # Glowing focal rectangle (red door / portal / monitor)
-    glow = (235, 30, 30) if (mood == "red" or spec_shot.get("set") == "hallway") else acc_c
-    dw, dh = int(w * 0.15), int(h * 0.28)
-    d.rectangle([vx - dw // 2, vy - int(dh * 0.72), vx + dw // 2, vy + int(dh * 0.28)], fill=tuple(int(c * 0.7) for c in glow))
-    d.rectangle([vx - dw // 2, vy - int(dh * 0.72), vx + dw // 2, vy + int(dh * 0.28)], outline=glow, width=3)
-
-    # Actors sorted back-to-front (fake depth from y)
-    asp_list = list(spec_shot.get("actors") or [])
-    asp_list.sort(key=lambda a: (a.get("loc0", [0, 0])[1] * (1 - u) + a.get("loc1", [0, 0])[1] * u), reverse=True)
-    for a in asp_list:
-        l0, l1 = a.get("loc0", [0, 0, 0]), a.get("loc1", a.get("loc0", [0, 0, 0]))
-        xw = l0[0] + (l1[0] - l0[0]) * u
-        yw = l0[1] + (l1[1] - l0[1]) * u
-        # Project x offset around camera-ish center
-        depth = max(2.5, 16.0 - (yw % 14.0))
-        sc = (w / 480.0) * (9.0 / depth) * float(a.get("scale", 1.0))
-        sx = int(w * 0.5 + xw * sc * 5.2)
-        bh = int(95 * sc)
-        by = int(h * 0.76 + (14.0 - depth) * 8 * sc * 0.2)
-        is_ent = a.get("id") in ("entity", "smiler")
-        body = (28, 28, 34) if is_ent else (70, 95, 135)
-        skin = (35, 32, 36) if is_ent else (218, 184, 132)
-        # Legs with walk swing
-        t_anim = i / fps_3d
-        sw = int(math.sin(t_anim * 9.0) * 10 * sc) if a.get("action") in ("walk", "run", "chase") else 0
-        lw = max(4, int(14 * sc))
-        d.rectangle([sx - lw - 2, by - int(bh * 0.45) + sw, sx - 2, by + sw], fill=(24, 28, 38))
-        d.rectangle([sx + 2, by - int(bh * 0.45) - sw, sx + lw + 2, by - sw], fill=(24, 28, 38))
-        # Torso
-        d.rectangle([sx - int(bh * 0.26), by - int(bh * 0.95), sx + int(bh * 0.26), by - int(bh * 0.45)], fill=body)
-        # Arms
-        arm_y = by - int(bh * 0.9)
-        arm_lift = -int(bh * 0.3) if a.get("action") in ("shock", "reach", "chase") else int(bh * 0.28)
-        aw = max(3, int(10 * sc))
-        d.rectangle([sx - int(bh * 0.26) - aw - 2, arm_y, sx - int(bh * 0.26) - 2, arm_y + arm_lift + int(bh * 0.3)], fill=skin)
-        d.rectangle([sx + int(bh * 0.26) + 2, arm_y, sx + int(bh * 0.26) + aw + 2, arm_y + arm_lift + int(bh * 0.3)], fill=skin)
-        # Head + face
-        hs = int(bh * 0.42)
-        hx0, hy0 = sx - hs // 2, by - int(bh * 0.95) - hs
-        d.rectangle([hx0, hy0, hx0 + hs, hy0 + hs], fill=skin, outline=(10, 10, 14))
-        er = max(2, int(3.5 * sc))
-        ey = hy0 + int(hs * 0.42)
-        ec = (255, 40, 40) if is_ent else (20, 20, 25)
-        d.ellipse([sx - int(hs * 0.24) - er, ey - er, sx - int(hs * 0.24) + er, ey + er], fill=ec)
-        d.ellipse([sx + int(hs * 0.24) - er, ey - er, sx + int(hs * 0.24) + er, ey + er], fill=ec)
-    # Fog vignette overlay
-    return im.filter(ImageFilter.GaussianBlur(radius=0.4))
-
-
-# ---------------------------------------------------------------------------
 # Timeline assembly
 # ---------------------------------------------------------------------------
 
@@ -1335,7 +1355,7 @@ def build_timeline(chapters: list[dict], voice_map: list[dict], voice_offset_per
 
             # Signature reference beat: near-black cut right before hyper-red climax
             if (not inserted_pre_climax_dip and bi >= 3 and kind in ("climax", "chase")
-                    and ("red" in mood or kind == "climax")):
+                    and ("red" in mood or kind == "climax") and not set_name.startswith("m_")):
                 dip_d = 0.24
                 segs.append({
                     "kind": "dip", "t0": t, "t1": t + dip_d, "ci": ci, "bi": bi,
@@ -1426,12 +1446,21 @@ def build_timeline(chapters: list[dict], voice_map: list[dict], voice_offset_per
                     l1 = list(_track_pos(e, wb))
                     r0 = _track_yaw(e, wa)
                     r1 = _track_yaw(e, wb)
+                    if blocking["entity_id"] and aid == blocking["entity_id"]:
+                        rv0 = float(b.get("reveal", 0.0) or 0.0)
+                        rv1 = float(b.get("reveal_end", b.get("reveal", 0.0)) or 0.0)
+                    elif aid == "hero":
+                        rv0 = float(b.get("hero_reveal", 0.0) or 0.0)
+                        rv1 = float(b.get("hero_reveal_end", b.get("hero_reveal", 0.0)) or 0.0)
+                    else:
+                        rv0 = rv1 = 0.0
                     asp_list.append({
                         "id": e["id"], "loc0": [round(x, 3) for x in l0],
                         "loc1": [round(x, 3) for x in l1],
                         "rot0": round(r0, 2), "rot1": round(r1, 2),
                         "action": e["action"], "face": e["face"],
                         "scale": e.get("scale", 1.0), "ease": False,
+                        "reveal": rv0, "reveal_end": rv1,
                     })
 
                 screen_red = bool(set_name == "bedroom" and (mood in ("red", "sick") or
@@ -1450,6 +1479,8 @@ def build_timeline(chapters: list[dict], voice_map: list[dict], voice_offset_per
                     "beat_kind": kind, "b_action": b.get("action", "idle"),
                     "sfx": b.get("sfx"), "beat_ref": beat_rec, "cam_tag": ctag,
                     "hero_action": tracks["hero"]["action"],
+                    "reveal": float(b.get("reveal", 0.0) or 0.0),
+                    "reveal_end": float(b.get("reveal_end", b.get("reveal", 0.0)) or 0.0),
                 })
             beat_cams.append(beat_segs)
             segs.extend(beat_segs)
@@ -1474,11 +1505,17 @@ def build_timeline(chapters: list[dict], voice_map: list[dict], voice_offset_per
         })
         t += dip_d
         tbc_dur = 2.3
+        is_m_ch = bool(ch.get("marvel") or ch.get("theme") == "marvel")
+        if is_last_ch:
+            tbc_sub = ("COMMENT YOUR THEORY" if is_m_ch else "FOLLOW FOR PART 2")
+        else:
+            nxt_t = "".join(c for c in str(chapters[ci + 1]["title"]).upper() if c.isascii())[:26]
+            tbc_sub = f"NEXT: {nxt_t}"
         segs.append({
             "kind": "tbc", "t0": t, "t1": t + tbc_dur, "ci": ci, "bi": len(beats) - 1,
             "mood": "mono", "fx": [], "is_hud": False,
             "tbc_title": "TO BE CONTINUED",
-            "tbc_sub": ("FOLLOW FOR PART 2" if is_last_ch else f"NEXT: {chapters[ci + 1]['title'].upper()[:26]}"),
+            "tbc_sub": tbc_sub,
             "is_final_tbc": is_last_ch,
         })
         t += tbc_dur
@@ -1513,7 +1550,12 @@ def render_cinematic_video(script: str, title: str, fmt: str = "shorts",
     frames_dir.mkdir(parents=True, exist_ok=True)
     cine_work.mkdir(parents=True, exist_ok=True)
 
+    theme = "marvel" if ((topic or {}).get("theme") == "marvel"
+                         or (topic or {}).get("story_premise") == "marvel_universe") else "horror"
     chapters = select_chapters(topic, fmt)
+    for ch in chapters:
+        if theme == "marvel":
+            ch["marvel"] = True
 
     # Gather all beat refs for TTS
     beat_refs = []
@@ -1524,8 +1566,13 @@ def render_cinematic_video(script: str, title: str, fmt: str = "shorts",
             beat_refs.append({"beat": b})
 
     t_all = time.time()
-    print(f"[cinematic] starting {fmt} quality={prof['name']} 3D={w3d}x{h3d}@{prof['fps_3d']} out={out_w}x{out_h}@{FPS_OUT} chapters={len(chapters)}", flush=True)
-    voice_map = prepare_voices(beat_refs, voice or "en-US-EricNeural", voice_dir)
+    print(f"[cinematic] starting {fmt} theme={theme} quality={prof['name']} 3D={w3d}x{h3d}@{prof['fps_3d']} out={out_w}x{out_h}@{FPS_OUT} chapters={len(chapters)}", flush=True)
+    default_voice = "hi-IN-SwaraNeural" if theme == "marvel" else "en-US-EricNeural"
+    if theme == "marvel":
+        chosen_voice = os.getenv("MARVEL_NARRATOR_VOICE") or default_voice
+    else:
+        chosen_voice = os.getenv("CINEMATIC_NARRATOR_VOICE") or voice or default_voice
+    voice_map = prepare_voices(beat_refs, chosen_voice, voice_dir, theme=theme)
 
     segs, total_dur, chapter_meta = build_timeline(chapters, voice_map, voice_offset_per_ch, [c.get("id", "") for c in chapters], is_long=is_long)
     # Adjust non-final vs final TBC durations for format (shorts slightly tighter)
@@ -1538,7 +1585,7 @@ def render_cinematic_video(script: str, title: str, fmt: str = "shorts",
         d = s["t1"] - s["t0"]
         if s["kind"] == "tbc":
             d = tbc_long if is_long else tbc_short
-            s["tbc_sub"] = ("FOLLOW FOR PART 2" if s.get("is_final_tbc") else
+            s["tbc_sub"] = ("FOLLOW FOR PART 2" if (s.get("is_final_tbc") and theme != "marvel") else
                             s.get("tbc_sub") or "FOLLOW FOR PART 2")
         ns = dict(s)
         ns["t0"], ns["t1"] = cursor, cursor + d
@@ -1546,6 +1593,8 @@ def render_cinematic_video(script: str, title: str, fmt: str = "shorts",
         cursor += d
     segs = new_segs
     total_dur = cursor
+    if theme == "marvel" and (not is_long) and total_dur > 59.0:
+        raise RuntimeError(f"Marvel Short timeline too long: {total_dur:.3f}s (must be <= 59.0s)")
 
     # Fix chapter_meta t0/dur_total against actual chapter-owned segments so clock + hook align
     for cm in chapter_meta:
@@ -1600,6 +1649,26 @@ def render_cinematic_video(script: str, title: str, fmt: str = "shorts",
             fx3d = list(s["fx"])
             if s["light_scale"] != 1.0:
                 fx3d = [f for f in fx3d if f != "flicker"] or fx3d
+            if theme == "marvel":
+                ch_ci = chapters[s.get("ci", 0)] if chapters else {}
+                rp = _marvel_role_presets(ch_ci, topic)
+                id_map = {role: f"{role}__{pname}" for role, pname in rp.items()}
+                shot_actors = []
+                for asp in s["actors"]:
+                    a2 = dict(asp)
+                    role = a2.get("id", "hero")
+                    if role in id_map:
+                        a2["id"] = id_map[role]
+                        a2["preset"] = rp[role]
+                    shot_actors.append(a2)
+                hero_id = id_map["hero"]
+                entity_id = id_map.get(s["entity_id"] or "entity", id_map["entity"])
+                friend_id = id_map["friend"]
+            else:
+                shot_actors = s["actors"]
+                hero_id = "hero"
+                entity_id = s["entity_id"] or "entity"
+                friend_id = "friend"
             bshot = {
                 "f0": f0, "f1": f1, "seconds": dur,
                 "set": s["set"], "mood": s["mood"], "cam": cam,
@@ -1607,8 +1676,9 @@ def render_cinematic_video(script: str, title: str, fmt: str = "shorts",
                 "door_open": door_at(s["beat_ref"], s["w_b"]),
                 "screen_red": s["screen_red"], "fx": fx3d,
                 "light_scale": s["light_scale"],
-                "hero_id": "hero", "entity_id": s["entity_id"] or "entity",
-                "actors": s["actors"],
+                "reveal": s.get("reveal", 0.0), "reveal_end": s.get("reveal_end", s.get("reveal", 0.0)),
+                "hero_id": hero_id, "entity_id": entity_id, "friend_id": friend_id,
+                "actors": shot_actors,
                 # Continuous global animation clock: t_anim = i / fps_3d -> no stride resets at cuts
                 "t_offset": f0 / float(fps_3d),
             }
@@ -1621,6 +1691,11 @@ def render_cinematic_video(script: str, title: str, fmt: str = "shorts",
     n_frames_out = int(round(total_dur * FPS_OUT))
     out_dur = n_frames_out / float(FPS_OUT)
     print(f"[cinematic] timeline: total={out_dur:.2f}s out_frames={n_frames_out} 3D_frames={n_frames_3d} ({fps_3d}fps, {tot_3d_sec:.1f}s active 3D)", flush=True)
+    if theme == "marvel" and not is_long and out_dur > 59.0:
+        raise RuntimeError(
+            f"Marvel Short timeline is {out_dur:.2f}s (>59.0s hard limit). "
+            "Shorten Marvel beat TTS lines so total speech fits the 56.6s body budget."
+        )
 
     # Narration items for captions & SRT (use effective stretched duration for entity lines)
     narr_items = []
@@ -1641,8 +1716,11 @@ def render_cinematic_video(script: str, title: str, fmt: str = "shorts",
             narr_items.append({"text": br["text"], "start": br["start"], "speech_dur": br["speech_dur"]})
             narr_pcm.append({"pcm": br["pcm"], "start": br["start"], "kind": br["kind_voice"]})
             fx_l = br["fx"]
-            ev_sfx = br["sfx"] if br["sfx"] in ("boom", "stinger", "glitch", "flatline", "whoosh", "riser", "door") else None
-            if ev_sfx or "flash" in fx_l or "glitch" in fx_l:
+            ev_sfx = br["sfx"] if br["sfx"] in (
+                "boom", "stinger", "glitch", "flatline", "whoosh", "riser", "door",
+                "lightning", "zap", "portal", "impact", "magic",
+            ) else None
+            if ev_sfx or "flash" in fx_l or "glitch" in fx_l or (theme == "marvel" and "lightning" in fx_l):
                 beat_events.append({"t": br["t0"], "sfx": ev_sfx, "fx": fx_l})
             a0, a1 = br["t0"], br["t1"]
             if "rain" in fx_l or (s["set"] == "street" and br["mood"] in ("cold", "blue")):
@@ -1683,6 +1761,7 @@ def render_cinematic_video(script: str, title: str, fmt: str = "shorts",
     cine_audio.build_mixture(
         mix_wav, out_dur, narr_pcm, cuts=cut_times, moods_at=moods_at, beat_events=beat_events,
         rain_ranges=rain_ranges, heart_ranges=heart_ranges, step_ranges=step_ranges,
+        theme=theme,
     )
 
     # ------------------------------------------------------------------
@@ -1700,10 +1779,25 @@ def render_cinematic_video(script: str, title: str, fmt: str = "shorts",
         "friend": "noob",
         "smiler": "smiler",
     }
-    # Pick story hero preset from first chapter (or vary across chapters? Keep consistent protagonist identity per story;
-    # for multi-chapter longs use first story's hero preset as series protagonist)
-    hero_p = STORY_HERO_PRESETS.get(chapters[0].get("id"), "alex")
-    actors_map["hero"] = (topic or {}).get("hero_preset") or hero_p
+    if theme == "marvel":
+        # Per-character instance meshes: each chapter's hero/villain/friend gets its own
+        # preset mesh id so multi-chapter Marvel Longs never reuse chapter 1's character models.
+        actors_map = {}
+        for bs in blender_shots:
+            for asp in bs.get("actors", []):
+                if asp.get("preset"):
+                    actors_map[asp["id"]] = asp["preset"]
+        for ch in chapters:
+            rp = _marvel_role_presets(ch, topic)
+            for role, pname in rp.items():
+                actors_map[f"{role}__{pname}"] = pname
+        if "hero" not in actors_map:
+            actors_map["hero"] = _marvel_role_presets(chapters[0] if chapters else {}, topic)["hero"]
+    else:
+        # Pick story hero preset from first chapter (or vary across chapters? Keep consistent protagonist identity per story;
+        # for multi-chapter longs use first story's hero preset as series protagonist)
+        hero_p = STORY_HERO_PRESETS.get(chapters[0].get("id"), "alex")
+        actors_map["hero"] = (topic or {}).get("hero_preset") or hero_p
 
     spec = {
         "width": w3d, "height": h3d, "samples": prof["samples"], "fps_3d": fps_3d,
@@ -1723,69 +1817,58 @@ def render_cinematic_video(script: str, title: str, fmt: str = "shorts",
     spec_path = cine_work / "spec.json"
     spec_path.write_text(json.dumps(spec, indent=1), encoding="utf-8")
 
-    rendered_3d = False
     blender_exe = find_blender()
-    if blender_exe and BLENDER_SCRIPT.exists():
-        cmd_base = [blender_exe, "--background", "--python-exit-code", "1",
-                    "--python", str(BLENDER_SCRIPT), "--", "--spec", str(spec_path)]
-        env_base = dict(os.environ)
-        on_linux = sys.platform.startswith("linux")
-        if on_linux:
-            if not env_base.get("DISPLAY") and shutil.which("xvfb-run"):
-                cmd_base = ["xvfb-run", "-a", "-s", "-screen 0 1280x720x24"] + cmd_base
-            if not os.path.exists("/dev/dri"):
-                env_base["LIBGL_ALWAYS_SOFTWARE"] = "1"
-        timeout_s = float(os.getenv("CINEMATIC_BLENDER_TIMEOUT", "10800"))
-        t_b = time.time()
-        print(f"[cinematic] launching Blender: {blender_exe} (timeout {timeout_s:.0f}s)", flush=True)
-        try:
-            rcs = _run_blender_render_pool(cmd_base, env_base, n_frames_3d, timeout_s)
-            if on_linux and any(rc == -9 for rc in rcs):
-                subprocess.run(["pkill", "-9", "-f", "blender_story_render.py"],
-                               capture_output=True, timeout=10)
-            n_png = len(list(frames_dir.glob("f_*.png")))
-            print(f"[cinematic] Blender exited rcs={rcs} with {n_png}/{n_frames_3d} frames "
-                  f"in {time.time() - t_b:.1f}s", flush=True)
-            if n_png >= max(12, int(n_frames_3d * 0.85)):
-                rendered_3d = True
-            elif n_png > 0:
-                print("[cinematic] Partial Blender render (<85%); filling remaining frames from nearest rendered frames.", flush=True)
-                avail = sorted(int(q.stem.split("_")[1]) for q in frames_dir.glob("f_*.png"))
-                import bisect as _bs
-                filled = 0
-                for idx in range(n_frames_3d):
-                    p = frames_dir / f"f_{idx:05d}.png"
-                    if not p.exists():
-                        pos = _bs.bisect_left(avail, idx)
-                        cands = ([avail[pos]] if pos < len(avail) else []) + ([avail[pos - 1]] if pos > 0 else [])
-                        src = min(cands, key=lambda c: abs(c - idx))
-                        shutil.copyfile(frames_dir / f"f_{src:05d}.png", p)
-                        filled += 1
-                print(f"[cinematic] Filled {filled} missing frames by nearest-neighbor copy.", flush=True)
-                rendered_3d = True
-        except Exception as e:
-            print(f"[cinematic] Blender run failed: {e}", flush=True)
-    else:
-        print(f"[cinematic] Blender not found (BLENDER_PATH={os.getenv('BLENDER_PATH')}) - using fallback renderer.", flush=True)
+    if not blender_exe or not BLENDER_SCRIPT.exists():
+        raise RuntimeError(
+            f"Blender not found (blender_exe={blender_exe!r}, BLENDER_PATH={os.getenv('BLENDER_PATH')!r}, "
+            f"script_exists={BLENDER_SCRIPT.exists()}); refusing non-3D fallback render. "
+            "Only genuine Blender 3D output is produced or uploaded."
+        )
+    cmd_base = [blender_exe, "--background", "--python-exit-code", "1",
+                "--python", str(BLENDER_SCRIPT), "--", "--spec", str(spec_path)]
+    env_base = dict(os.environ)
+    env_base["ALLOW_2D_FALLBACK"] = "0"
+    on_linux = sys.platform.startswith("linux")
+    if on_linux:
+        if not env_base.get("DISPLAY") and shutil.which("xvfb-run"):
+            cmd_base = ["xvfb-run", "-a", "-s", "-screen 0 1280x720x24"] + cmd_base
+        if not os.path.exists("/dev/dri"):
+            env_base["LIBGL_ALWAYS_SOFTWARE"] = "1"
+    timeout_s = float(os.getenv("CINEMATIC_BLENDER_TIMEOUT", "10800"))
+    t_b = time.time()
+    print(f"[cinematic] launching Blender: {blender_exe} (timeout {timeout_s:.0f}s)", flush=True)
+    run_err = None
+    rcs = [-999]
+    try:
+        rcs = _run_blender_render_pool(cmd_base, env_base, n_frames_3d, timeout_s)
+        if on_linux and any(rc == -9 for rc in rcs):
+            subprocess.run(["pkill", "-9", "-f", "blender_story_render.py"],
+                           capture_output=True, timeout=10)
+    except Exception as e:
+        run_err = e
+        print(f"[cinematic] Blender run raised exception: {e!r}", flush=True)
+    n_png = len(list(frames_dir.glob("f_*.png")))
+    print(f"[cinematic] Blender exited rcs={rcs} with {n_png}/{n_frames_3d} frames "
+          f"in {time.time() - t_b:.1f}s", flush=True)
 
-    if not rendered_3d:
-        # Ensure clean slate before consistent fallback render
-        for old in frames_dir.glob("f_*.png"):
-            try:
-                old.unlink()
-            except Exception:
-                pass
-        t_fb = time.time()
-        shot_bounds = [(s["f0"], s["f1"], s) for s in blender_shots]
-        si = 0
-        for i in range(n_frames_3d):
-            while si + 1 < len(shot_bounds) and i >= shot_bounds[si][1]:
-                si += 1
-            f0, f1, sh = shot_bounds[si]
-            u = (i - f0) / max(1, f1 - f0 - 1)
-            im = _fallback_frame(sh, u, i, fps_3d, w3d, h3d)
-            im.save(frames_dir / f"f_{i:05d}.png", compress_level=2)
-        print(f"[cinematic] Fallback 3D-style frames rendered ({n_frames_3d}) in {time.time() - t_fb:.1f}s", flush=True)
+    # Strict 3D verification: every single expected Blender frame must exist & be non-trivial.
+    missing = []
+    tiny = []
+    for idx in range(n_frames_3d):
+        p = frames_dir / f"f_{idx:05d}.png"
+        if not p.exists():
+            missing.append(idx)
+        elif p.stat().st_size < 1024:
+            tiny.append(idx)
+    all_ok = (run_err is None) and all(rc == 0 for rc in rcs) and not missing and not tiny
+    if not all_ok:
+        raise RuntimeError(
+            f"Blender 3D render incomplete/failed (strict 3D only; 2D fallback removed). "
+            f"rcs={rcs}, run_err={run_err!r}, rendered_pngs={n_png}/{n_frames_3d}, "
+            f"missing={len(missing)} (first 10: {missing[:10]}), undersized={len(tiny)}. "
+            f"Refusing to fill missing frames or upload non-Blender output. See {workdir} logs."
+        )
+    rendered_3d = True
 
     # ------------------------------------------------------------------
     # Audio + post FX + captions + HUD + mux
@@ -1800,12 +1883,15 @@ def render_cinematic_video(script: str, title: str, fmt: str = "shorts",
         frames_dir, out_w, out_h, fps=FPS_OUT, fps_3d=fps_3d,
         watermark=os.getenv("WATERMARK_TEXT", "VIRALFORGE"),
         quality=prof["post_quality"],
+        theme=theme, strict=True,
     )
+    pr.max_frame_idx = max(0, n_frames_3d - 1)
 
     # Choose dramatic thumbnail moment: midpoint of first climax/reveal red shot (fallback hook_face shot)
     thumb_seg = None
     for pref_kind in ("climax", "reveal", "hook"):
-        cands = [s for s in segs if s["kind"] == "shot" and s["beat_kind"] == pref_kind and (pref_kind != "reveal" or s["mood"] == "red")]
+        cands = [s for s in segs if s["kind"] == "shot" and s["beat_kind"] == pref_kind
+                 and (pref_kind != "reveal" or s["mood"] == "red" or theme == "marvel")]
         if cands:
             thumb_seg = cands[len(cands) // 2]
             break
@@ -1933,6 +2019,22 @@ def render_cinematic_video(script: str, title: str, fmt: str = "shorts",
         tail = mux_log_path.read_text(encoding="utf-8", errors="replace")[-1500:] if mux_log_path.exists() else ""
         raise RuntimeError(f"ffmpeg mux failed rc={rc}: {tail}")
 
+    if not video_path.exists() or video_path.stat().st_size < 4096:
+        raise RuntimeError(f"Mux reported success but video file missing/empty: {video_path}")
+
+    prov = {
+        "blender_3d": True,
+        "style": "marvel" if theme == "marvel" else "cinematic",
+        "theme": theme,
+        "blender_exe": str(blender_exe) if blender_exe else None,
+        "frames_rendered": n_frames_3d,
+        "frames_expected": n_frames_3d,
+        "allow_2d_fallback": False,
+        "duration_s": round(out_dur, 3),
+        "chapters": [c.get("id") for c in chapters],
+        "created_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    (workdir / "render_provenance.json").write_text(json.dumps(prov, indent=2), encoding="utf-8")
     print(f"[cinematic] video written: {video_path} in {time.time() - t_all:.1f}s total", flush=True)
 
     # Cleanup 3D frames unless KEEP_FRAMES=1 (keep voice cache & metadata)

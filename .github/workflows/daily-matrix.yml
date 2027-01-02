@@ -1,36 +1,35 @@
-name: ViralForge Daily Matrix (parallel cloud)
+name: ViralForge 3D Matrix (manual website trigger, parallel)
 
-# One GitHub machine per video, all 6 at once (4 Shorts + 2 Longs).
-# Daily schedule lives HERE (03:45 UTC); the main daily.yml is manual-only
-# now to avoid double uploads. Each leg renders and uploads exactly 1 video,
-# using a distinct original cinematic horror story per seed offset.
+# Manual website-triggered parallel Blender 3D batch ONLY.
+# NO schedule: cron — videos are generated/uploaded ONLY when triggered from the website.
+# Default style 'mix' alternates 3D cinematic horror and 3D Marvel fan-theory per leg:
+# legs 0,2,4 = cinematic (3 shorts/long slots), legs 1,3,5 = Marvel.
+# Each leg renders and uploads exactly 1 video (default privacy: private).
 
 on:
-  schedule:
-    - cron: "45 3 * * *"
   workflow_dispatch:
     inputs:
       privacy:
-        description: "Upload privacy"
+        description: "Upload privacy (default private)"
         type: choice
         default: private
         options: [private, unlisted, public]
       dry_run:
-        description: "Make the video but do NOT upload"
+        description: "Render only, do NOT upload"
         type: boolean
         default: false
       style:
-        description: "cinematic = full-3D Blender Roblox horror (default); mix rotates styles per leg"
+        description: "3D Blender style: mix alternates cinematic + Marvel; cinematic or marvel for all legs"
         type: choice
-        default: cinematic
-        options: [cinematic, mix, cartoon, stickman, roblox, slides]
+        default: mix
+        options: [cinematic, marvel, mix]
       quality:
-        description: "Cinematic 3D quality/speed profile for every parallel leg"
+        description: "Blender 3D quality/speed profile for every parallel leg"
         type: choice
         default: cloud
         options: [cloud, fast, high]
       render_shards:
-        description: "Parallel Blender frame shards inside each runner (1-4; default 2)"
+        description: "Parallel Blender frame shards inside each runner (1-4)"
         type: string
         default: "2"
 
@@ -44,7 +43,7 @@ concurrency:
 jobs:
   render-one:
     runs-on: ubuntu-latest
-    timeout-minutes: 360  # 6 hours max per leg (software EEVEE on llvmpipe has no GPU)
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       max-parallel: 6
@@ -63,10 +62,6 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-
-      - name: Resolve effective style
-        id: cfg
-        run: echo "style=${{ inputs.style || vars.VIDEO_STYLE || 'cinematic' }}" >> "$GITHUB_OUTPUT"
 
       - name: Install ffmpeg + fonts + headless GL/Xvfb libraries (Blender EEVEE)
         run: |
@@ -106,53 +101,31 @@ jobs:
       - name: Install Python deps
         run: pip install -r requirements.txt
 
-      - name: Install Playwright chromium (non-cinematic styles only)
-        if: steps.cfg.outputs.style != 'cinematic'
-        run: python -m playwright install --with-deps chromium
-
-      - name: Generate 3D backgrounds (stickman/roblox styles only)
-        if: steps.cfg.outputs.style != 'cinematic'
-        run: |
-          python scripts/make_bg3d.py "9:16"
-          python scripts/make_bg3d.py "16:9"
-
-      - name: Restore already-used topics
-        run: mkdir -p output
-      - uses: actions/cache@v4
-        with:
-          path: output/seen.json
-          key: viralforge-seen-matrix-${{ github.run_id }}-${{ matrix.idx }}
-          restore-keys: viralforge-seen-
-
-      - name: Make + upload one video (${{ matrix.fmt }} #${{ matrix.idx }})
+      - name: Render + upload one Blender 3D video (${{ matrix.fmt }} #${{ matrix.idx }})
         env:
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
-          UPLOAD_PRIVACY: ${{ inputs.privacy || vars.UPLOAD_PRIVACY || 'private' }}
-          NEWS_QUERIES: ${{ vars.NEWS_QUERIES }}
-          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
-          LLM_BASE_URL: ${{ vars.LLM_BASE_URL }}
-          LLM_MODEL: ${{ vars.LLM_MODEL }}
-          TTS_VOICES: ${{ vars.TTS_VOICES }}
-          TTS_VOICE: ${{ vars.TTS_VOICE }}
-          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
-          ELEVENLABS_VOICE_ID: ${{ vars.ELEVENLABS_VOICE_ID }}
-          ELEVENLABS_FORMATS: ${{ vars.ELEVENLABS_FORMATS || 'shorts' }}
+          ALLOW_2D_FALLBACK: "0"
           BLENDER_PATH: /usr/local/bin/blender
-          CINEMATIC_QUALITY: ${{ inputs.quality || vars.CINEMATIC_QUALITY || 'cloud' }}
-          CINEMATIC_RENDER_SHARDS: ${{ inputs.render_shards || vars.CINEMATIC_RENDER_SHARDS || '2' }}
-          CINEMATIC_NARRATOR_VOICE: ${{ vars.CINEMATIC_NARRATOR_VOICE || 'en-US-GuyNeural' }}
+          CINEMATIC_QUALITY: ${{ inputs.quality || 'cloud' }}
+          CINEMATIC_RENDER_SHARDS: ${{ inputs.render_shards || '2' }}
+          CINEMATIC_NARRATOR_VOICE: ${{ vars.CINEMATIC_NARRATOR_VOICE || 'en-US-EricNeural' }}
           CINEMATIC_LONG_CHAPTERS: ${{ vars.CINEMATIC_LONG_CHAPTERS || '4' }}
           CINEMATIC_BLENDER_TIMEOUT: ${{ vars.CINEMATIC_BLENDER_TIMEOUT || '10800' }}
+          MARVEL_NARRATOR_VOICE: ${{ vars.MARVEL_NARRATOR_VOICE || 'hi-IN-SwaraNeural' }}
+          MARVEL_TTS_RATE: ${{ vars.MARVEL_TTS_RATE || '+8%' }}
           WATERMARK_TEXT: ${{ vars.WATERMARK_TEXT || 'VIRALFORGE' }}
           PYTHONUNBUFFERED: "1"
         run: |
-          STYLE="${{ steps.cfg.outputs.style }}"
+          STYLE="${{ inputs.style || 'mix' }}"
+          PRIVACY="${{ inputs.privacy || 'private' }}"
+          case "$STYLE" in cinematic|marvel|mix) ;; *) echo "Invalid 3D style: $STYLE"; exit 1;; esac
+          case "$PRIVACY" in private|unlisted|public) ;; *) PRIVACY="private";; esac
           if [ "${{ inputs.dry_run }}" = "true" ]; then
-            python scripts/run_daily.py --format "${{ matrix.fmt }}" --style "$STYLE" --seed-offset "${{ matrix.idx }}" --shorts-count 1 --longs-count 1 --dry-run
+            python scripts/run_daily.py --format "${{ matrix.fmt }}" --style "$STYLE" --seed-offset "${{ matrix.idx }}" --shorts-count 1 --longs-count 1 --privacy "$PRIVACY" --dry-run
           else
-            python scripts/run_daily.py --format "${{ matrix.fmt }}" --style "$STYLE" --seed-offset "${{ matrix.idx }}" --shorts-count 1 --longs-count 1
+            python scripts/run_daily.py --format "${{ matrix.fmt }}" --style "$STYLE" --seed-offset "${{ matrix.idx }}" --shorts-count 1 --longs-count 1 --privacy "$PRIVACY"
           fi
 
       - name: Save video + metadata as artifact (backup copy, without intermediates)

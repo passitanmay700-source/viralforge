@@ -149,6 +149,53 @@ def _footstep():
     return np.tanh((thud + grit) * 1.8) * 0.5
 
 
+def _lightning_zap(dur=1.7):
+    n = int(dur * SR)
+    t = np.arange(n) / SR
+    crackle = highpass(RNG.standard_normal(n), 1700.0) * np.exp(-t * 20.0) * (0.55 + 0.45 * np.sin(2 * np.pi * 43 * t) ** 2)
+    f = 260.0 * np.exp(-t * 6.0) + 55.0
+    ph = np.cumsum(2 * np.pi * f / SR)
+    zap_tone = np.tanh(np.sin(ph) * 2.0) * np.exp(-t * 13.0) * 0.35
+    rumble = lowpass(RNG.standard_normal(n), 190.0) * np.exp(-t * 2.1) * 1.5
+    return np.tanh((crackle * 1.7 + zap_tone + rumble) * 1.3) * 0.85
+
+
+def _portal_whoosh(dur=1.6):
+    n = int(dur * SR)
+    t = np.arange(n) / SR
+    u = np.clip(t / max(dur, 1e-3), 0.0, 1.0)
+    w = _whoosh(dur=dur)
+    f = 220.0 * (3.2 ** u)
+    ph = np.cumsum(2 * np.pi * f / SR)
+    shimmer = (np.sin(ph) * 0.45 + np.sin(ph * 1.5) * 0.3 + np.sin(ph * 2.0) * 0.2)
+    env = np.sin(np.pi * u) ** 1.4
+    return np.tanh((w * 0.8 + shimmer * 0.45 * env) * 1.2) * 0.8
+
+
+def _brass_bar(dur: float, freqs: tuple[float, ...]) -> np.ndarray:
+    """Vectorized brass-like chord pad (detuned odd/even harmonics, lowpass filtered)."""
+    n = max(64, int(dur * SR))
+    t = np.arange(n) / SR
+    l = np.zeros(n, dtype=np.float64)
+    r = np.zeros(n, dtype=np.float64)
+    for fi, f0 in enumerate(freqs):
+        w1 = 2 * np.pi * (f0 * 0.9985) * t + fi * 0.7
+        w2 = 2 * np.pi * (f0 * 1.0018) * t + fi * 1.3
+        sig_l = (np.sin(w1) + 0.42 * np.sin(2 * w1) + 0.24 * np.sin(3 * w1) + 0.10 * np.sin(4 * w1))
+        sig_r = (np.sin(w2) + 0.42 * np.sin(2 * w2) + 0.24 * np.sin(3 * w2) + 0.10 * np.sin(4 * w2))
+        l += sig_l
+        r += sig_r
+    l = lowpass(l / max(1, len(freqs)), 1150.0)
+    r = lowpass(r / max(1, len(freqs)), 1150.0)
+    att = np.minimum(1.0, t / 0.35)
+    rel = np.minimum(1.0, (dur - t) / 0.45)
+    env = np.clip(att * rel, 0.0, 1.0)
+    # Rhythmic 8th-note heroic pulse on top of sustained chord
+    pulse = 0.78 + 0.22 * (0.5 + 0.5 * np.sin(2 * np.pi * 3.2 * t)) ** 2
+    env = env * pulse
+    return np.stack([l * env, r * env], axis=-1)
+
+
 def process_voice(pcm: np.ndarray, kind: str = "narrator", sr: int = SR) -> np.ndarray:
     """Clean/polish narrator or transform into a demonic entity voice."""
     x = np.asarray(pcm, dtype=np.float64).copy()
@@ -196,6 +243,7 @@ def build_mixture(
     step_ranges: list[tuple[float, float, float]] | None = None,
     target_mean_db: float = -16.5,
     target_peak: float = 0.86,
+    theme: str = "horror",
 ) -> Path:
     """Render full stereo horror soundtrack and write WAV.
 
@@ -211,32 +259,63 @@ def build_mixture(
     sfx_bus = np.zeros((n, 2), dtype=np.float64)
     voice_bus = np.zeros((n, 2), dtype=np.float64)
 
-    # 1) Evolving dark drone bed (D minor / tritone cluster) + sub pulse
-    f_env = 0.5 + 0.5 * np.sin(2 * np.pi * 0.11 * t)
-    drone = (
-        0.42 * np.sin(2 * np.pi * 36.71 * t + 0.6 * np.sin(2 * np.pi * 0.23 * t))
-        + 0.30 * np.sin(2 * np.pi * 55.0 * t)
-        + 0.20 * np.sin(2 * np.pi * 73.42 * t + 0.4 * np.sin(2 * np.pi * 0.31 * t))
-        + 0.16 * np.sin(2 * np.pi * 77.78 * t)  # tritone tension (Eb vs D)
-        + 0.11 * np.sin(2 * np.pi * 110.0 * t)
-        + 0.08 * np.sin(2 * np.pi * 146.83 * t) * (0.5 + 0.5 * np.sin(2 * np.pi * 0.19 * t))
-    ) * (0.65 + 0.35 * f_env)
-    drone_l = drone + 0.05 * np.sin(2 * np.pi * 233.08 * t + np.sin(t))
-    drone_r = drone + 0.05 * np.sin(2 * np.pi * 233.7 * t + np.cos(t))
-    music[:, 0] = lowpass(drone_l, 520.0) * 0.28
-    music[:, 1] = lowpass(drone_r, 520.0) * 0.28
+    is_marvel = (theme == "marvel")
+    if is_marvel:
+        # 1) Heroic cinematic brass score in D minor (Dm -> Bb -> F -> C progression)
+        chords = (
+            (73.42, 110.0, 146.83, 174.61, 220.0),    # Dm
+            (58.27, 116.54, 146.83, 174.61, 233.08),  # Bb
+            (87.31, 130.81, 174.61, 220.0, 261.63),   # F
+            (65.41, 130.81, 164.81, 196.0, 261.63),   # C
+        )
+        bar_len = 4.0
+        nbars = int(duration / bar_len) + 2
+        for bi in range(nbars):
+            b0 = bi * bar_len
+            b1 = min(duration + 0.5, b0 + bar_len + 0.35)
+            if b0 >= duration:
+                break
+            seg = _brass_bar(b1 - b0, chords[bi % 4])
+            _place(music, seg, b0, gain=0.52)
+            # Soft timpani pulse on bar downbeat
+            _place(sfx_bus, _boom(dur=0.85, base=68.0), b0, gain=0.22)
+            # Soaring heroic melody brass note on 2nd half of each bar
+            mel_freqs = (293.66, 349.23, 440.0, 392.0, 349.23, 293.66, 261.63, 293.66)
+            mf = mel_freqs[bi % len(mel_freqs)]
+            mel = _brass_bar(2.6, (mf, mf * 0.5))
+            _place(music, mel, b0 + 1.6, gain=0.16)
+        # Sub-bass fifth anchor under the brass bed
+        sub = (0.6 * np.sin(2 * np.pi * 36.71 * t) + 0.4 * np.sin(2 * np.pi * 55.0 * t)) * 0.09
+        music[:, 0] += sub
+        music[:, 1] += sub
+    else:
+        # 1) Evolving dark drone bed (D minor / tritone cluster) + sub pulse
+        f_env = 0.5 + 0.5 * np.sin(2 * np.pi * 0.11 * t)
+        drone = (
+            0.42 * np.sin(2 * np.pi * 36.71 * t + 0.6 * np.sin(2 * np.pi * 0.23 * t))
+            + 0.30 * np.sin(2 * np.pi * 55.0 * t)
+            + 0.20 * np.sin(2 * np.pi * 73.42 * t + 0.4 * np.sin(2 * np.pi * 0.31 * t))
+            + 0.16 * np.sin(2 * np.pi * 77.78 * t)  # tritone tension (Eb vs D)
+            + 0.11 * np.sin(2 * np.pi * 110.0 * t)
+            + 0.08 * np.sin(2 * np.pi * 146.83 * t) * (0.5 + 0.5 * np.sin(2 * np.pi * 0.19 * t))
+        ) * (0.65 + 0.35 * f_env)
+        drone_l = drone + 0.05 * np.sin(2 * np.pi * 233.08 * t + np.sin(t))
+        drone_r = drone + 0.05 * np.sin(2 * np.pi * 233.7 * t + np.cos(t))
+        music[:, 0] = lowpass(drone_l, 520.0) * 0.28
+        music[:, 1] = lowpass(drone_r, 520.0) * 0.28
 
-    # High eerie shimmer during red/climax moods
+    # High shimmer during climax / power moods (red for horror; ember/gold/cosmic for Marvel)
     if moods_at:
         red_mask = np.zeros(n)
+        shimmer_moods = ("red", "ember", "gold", "cosmic") if is_marvel else ("red",)
         for idx, (mt, mood) in enumerate(moods_at):
             t_end = moods_at[idx + 1][0] if idx + 1 < len(moods_at) else duration
-            if mood == "red":
+            if mood in shimmer_moods:
                 a, b = int(mt * sr), min(n, int(t_end * sr))
                 red_mask[a:b] = 1.0
         red_mask = lowpass(red_mask, 2.0)
         shimmer = (np.sin(2 * np.pi * 932.33 * t) * np.sin(2 * np.pi * 0.7 * t) * 0.5
-                   + np.sin(2 * np.pi * 1244.5 * t) * 0.3) * 0.022
+                   + np.sin(2 * np.pi * 1244.5 * t) * 0.3) * (0.016 if is_marvel else 0.022)
         music[:, 0] += shimmer * red_mask * 0.8
         music[:, 1] += shimmer * red_mask * 1.1
 
@@ -292,7 +371,7 @@ def build_mixture(
         s = ev.get("sfx")
         if s == "boom":
             _place(sfx_bus, _boom(dur=1.7, base=68.0), et, gain=1.0)
-        elif s == "stinger" or "flash" in fx:
+        elif s == "stinger" or ("flash" in fx and not (is_marvel and ("lightning" in fx or s in ("lightning", "zap")))):
             if et - used_sfx_times.get("stinger", -99) > 0.35:
                 _place(sfx_bus, _stinger(dur=1.6), et, gain=0.85)
                 used_sfx_times["stinger"] = et
@@ -311,10 +390,22 @@ def build_mixture(
         elif s == "door":
             _place(sfx_bus, _boom(dur=1.2, base=110.0), et, gain=0.65)
             _place(sfx_bus, _glitch(dur=0.35), et + 0.18, gain=0.25)
+        elif s in ("lightning", "zap") or ("lightning" in fx and et - used_sfx_times.get("zap", -99) > 1.0):
+            if et - used_sfx_times.get("zap", -99) > 0.8:
+                _place(sfx_bus, _lightning_zap(dur=1.7), et, gain=0.95)
+                _place(sfx_bus, _boom(dur=1.4, base=62.0), et + 0.05, gain=0.75)
+                used_sfx_times["zap"] = et
+        elif s == "portal":
+            _place(sfx_bus, _portal_whoosh(dur=1.7), max(0.0, et - 0.25), gain=0.85)
+        elif s == "impact":
+            _place(sfx_bus, _boom(dur=1.5, base=72.0), et, gain=0.95)
+        elif s == "magic":
+            _place(sfx_bus, _portal_whoosh(dur=1.3), et, gain=0.65)
 
-    # Extra riser before final climax (last 1.8s before last red mood block)
+    # Extra riser before final climax (last 1.8s before last red/ember mood block)
     if moods_at:
-        red_starts = [mt for (mt, m) in moods_at if m == "red"]
+        climax_moods = ("red", "ember") if is_marvel else ("red",)
+        red_starts = [mt for (mt, m) in moods_at if m in climax_moods]
         if red_starts:
             last_red = red_starts[-1]
             if last_red > 3.0:
