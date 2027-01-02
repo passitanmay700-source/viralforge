@@ -30,20 +30,50 @@ def set_input(node, names, value):
     return False
 
 
+def ensure_node_tree(datablock):
+    """Return a non-None node_tree on Blender 4.5+ (never returns None).
+
+    In Blender 4.5 a Material/World can report use_nodes=True while node_tree is
+    still None; assigning use_nodes=True again is then an RNA no-op. Forcing a real
+    False -> True transition allocates the node tree.
+    """
+    nt = getattr(datablock, "node_tree", None)
+    if nt is not None:
+        return nt
+    for _ in range(3):
+        try:
+            if hasattr(datablock, "use_nodes"):
+                datablock.use_nodes = False
+                datablock.use_nodes = True
+        except Exception:
+            pass
+        nt = getattr(datablock, "node_tree", None)
+        if nt is not None:
+            return nt
+        try:
+            bpy.context.view_layer.update()
+        except Exception:
+            pass
+        nt = getattr(datablock, "node_tree", None)
+        if nt is not None:
+            return nt
+    raise RuntimeError(
+        f"node_tree unavailable for {type(datablock).__name__} "
+        f"{getattr(datablock, 'name', '?')!r} after use_nodes toggle"
+    )
+
+
 def make_mat(name, color, rough=0.5, metal=0.0, spec=0.5, emission=None,
              emission_strength=0.0, subsurface=0.0, coat=0.0, sheen=0.0):
     m = bpy.data.materials.new(name)
-    nt = m.node_tree
-    if nt is None:
-        m.use_nodes = True
-        nt = m.node_tree
+    nt = ensure_node_tree(m)
     bsdf = nt.nodes.get("Principled BSDF")
     if bsdf is None:
-        m.use_nodes = True
-        nt = m.node_tree
-        bsdf = nt.nodes.get("Principled BSDF") if nt is not None else None
-    if bsdf is None:
-        raise RuntimeError(f"Principled BSDF node missing for material {name!r}")
+        bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+        out_node = nt.nodes.get("Material Output")
+        if out_node is None:
+            out_node = nt.nodes.new("ShaderNodeOutputMaterial")
+        nt.links.new(bsdf.outputs["BSDF"], out_node.inputs["Surface"])
     bsdf.inputs["Base Color"].default_value = color
     bsdf.inputs["Roughness"].default_value = rough
     bsdf.inputs["Metallic"].default_value = metal

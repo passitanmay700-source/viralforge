@@ -205,6 +205,7 @@ def _blender_thread_env(base_env: dict, threads: int) -> dict:
               "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS", "VECLIB_MAXIMUM_THREADS",
               "BLENDER_NUM_THREADS"):
         env[k] = t
+    env["PYTHONUNBUFFERED"] = "1"
     return env
 
 
@@ -216,6 +217,8 @@ def _run_blender_monitor(cmd: list, env: dict, hard_deadline: float, label: str)
     """
     import queue
     import threading
+    env = dict(env)
+    env["PYTHONUNBUFFERED"] = "1"
     popen_kw = {}
     if sys.platform.startswith("linux") or sys.platform == "darwin":
         popen_kw["start_new_session"] = True
@@ -307,27 +310,27 @@ def _choose_render_shards(n_frames: int) -> tuple[int, int]:
     """Decide (shard_count, threads_per_shard).
 
     Frame-level sharding runs K Blender processes over disjoint frame ranges.
-    On 4-vCPU llvmpipe runners, 2 shards x 2 threads usually beats one process
-    because independent frames avoid intra-frame tile/barrier stalls; on a local
-    GPU/EEVEE box multiple GL contexts contend, so we stay at 1 shard.
-    Override with CINEMATIC_RENDER_SHARDS=1..8.
+    Auto mode (default, CINEMATIC_RENDER_SHARDS=auto or unset) scales K with
+    available vCPUs on cloud/CI CPU renderers (llvmpipe), using 1 process per vCPU
+    (threads_per_shard = cpu // k), capped at 8 shards and at least ~48 frames
+    per shard so per-process scene setup is amortized. Independent frame shards
+    avoid intra-frame tile/barrier stalls and now build sets/actors lazily, so
+    extra shards cost little startup overhead. Local runs stay at 1 shard unless
+    forced. Override with CINEMATIC_RENDER_SHARDS=1..8.
     """
     cpu = os.cpu_count() or 4
-    forced = (os.getenv("CINEMATIC_RENDER_SHARDS") or "").strip()
-    if forced:
+    forced = (os.getenv("CINEMATIC_RENDER_SHARDS") or "").strip().lower()
+    if forced and forced != "auto":
         try:
             k = max(1, min(8, int(forced)))
         except ValueError:
             k = 1
     else:
-        q = (os.getenv("CINEMATIC_QUALITY")
-             or ("cloud" if os.getenv("GITHUB_ACTIONS") == "true" else "high")).strip().lower()
+        q = (os.getenv("CINEMATIC_QUALITY") or "").strip().lower()
         if q == "cloud" or os.getenv("GITHUB_ACTIONS") == "true":
-            k = 2 if n_frames >= 120 else 1
+            k = max(1, min(cpu, 8, max(1, n_frames // 48)))
         else:
             k = 1
-        # Tiny jobs are not worth duplicated scene setup / shader compilation.
-        k = max(1, min(k, max(1, n_frames // 24)))
     threads_per_shard = max(1, cpu // max(1, k))
     return k, threads_per_shard
 

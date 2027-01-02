@@ -11,7 +11,7 @@ from mathutils import Vector
 
 from blender_rig_lib import (
     add_box, add_sphere, add_cyl, add_cone, add_empty, add_text3d,
-    make_mat, hex_rgba, set_input,
+    make_mat, hex_rgba, set_input, ensure_node_tree,
 )
 
 # Each set's playable coordinate convention:
@@ -23,7 +23,7 @@ from blender_rig_lib import (
 
 def make_checker_mat(name, c1, c2, scale=1.6, rough=0.25, wet=True):
     m = make_mat(name, c1, rough=rough)
-    nt = m.node_tree
+    nt = ensure_node_tree(m)
     bsdf = nt.nodes.get("Principled BSDF")
     coord = nt.nodes.new("ShaderNodeTexCoord")
     chk = nt.nodes.new("ShaderNodeTexChecker")
@@ -49,7 +49,7 @@ def make_checker_mat(name, c1, c2, scale=1.6, rough=0.25, wet=True):
 
 def make_brick_mat(name, c1, c2, mortar=(0.02, 0.02, 0.025, 1), scale=3.2, rough=0.85, bump=0.4):
     m = make_mat(name, c1, rough=rough)
-    nt = m.node_tree
+    nt = ensure_node_tree(m)
     bsdf = nt.nodes.get("Principled BSDF")
     coord = nt.nodes.new("ShaderNodeTexCoord")
     br = nt.nodes.new("ShaderNodeTexBrick")
@@ -72,7 +72,7 @@ def make_brick_mat(name, c1, c2, mortar=(0.02, 0.02, 0.025, 1), scale=3.2, rough
 
 def make_asphalt_mat(name):
     m = make_mat(name, (0.025, 0.027, 0.032, 1), rough=0.2)
-    nt = m.node_tree
+    nt = ensure_node_tree(m)
     bsdf = nt.nodes.get("Principled BSDF")
     coord = nt.nodes.new("ShaderNodeTexCoord")
     noise = nt.nodes.new("ShaderNodeTexNoise")
@@ -96,7 +96,7 @@ def make_asphalt_mat(name):
 
 def make_wood_mat(name, c1, c2):
     m = make_mat(name, c1, rough=0.45)
-    nt = m.node_tree
+    nt = ensure_node_tree(m)
     bsdf = nt.nodes.get("Principled BSDF")
     coord = nt.nodes.new("ShaderNodeTexCoord")
     mapping = nt.nodes.new("ShaderNodeMapping")
@@ -117,10 +117,7 @@ def make_wood_mat(name, c1, c2):
 
 def make_vol_mat(name, density=0.025, color=(0.65, 0.72, 0.85, 1), aniso=0.45):
     m = bpy.data.materials.new(name)
-    nt = m.node_tree
-    if nt is None:
-        m.use_nodes = True
-        nt = m.node_tree
+    nt = ensure_node_tree(m)
     nt.nodes.clear()
     out = nt.nodes.new("ShaderNodeOutputMaterial")
     pv = nt.nodes.new("ShaderNodeVolumePrincipled")
@@ -517,14 +514,7 @@ def build_lighting(scene):
 
     world = bpy.data.worlds.new("CineWorld")
     scene.world = world
-    if not world.use_nodes:
-        world.use_nodes = True
-    nt = world.node_tree
-    if nt is None:
-        world.use_nodes = True
-        nt = world.node_tree
-    if nt is None:
-        raise RuntimeError("World node_tree unavailable even after world.use_nodes=True")
+    nt = ensure_node_tree(world)
     bg = nt.nodes.get("Background")
     if bg is None:
         bg = nt.nodes.new("ShaderNodeBackground")
@@ -568,7 +558,7 @@ def _em(name, color, strength=10.0):
 
 def make_city_window_mat(name, base=(0.03, 0.04, 0.07, 1), warm=(1.0, 0.78, 0.38, 1), cool=(0.45, 0.8, 1.0, 1)):
     m = make_mat(name, base, rough=0.4, metal=0.35)
-    nt = m.node_tree
+    nt = ensure_node_tree(m)
     bsdf = nt.nodes.get("Principled BSDF")
     if bsdf is None:
         return m

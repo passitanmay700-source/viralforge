@@ -38,6 +38,7 @@ if SCRIPT_DIR not in sys.path:
 from blender_rig_lib import (  # noqa: E402
     PRESETS, build_actor, set_actor_visible, apply_pose, set_actor_reveal,
     make_mat, add_box, add_sphere, add_cyl, add_empty, move_to_collection,
+    ensure_node_tree,
 )
 from blender_set_lib import (  # noqa: E402
     build_hallway, build_street, build_bedroom, build_forest, build_climax, build_lighting,
@@ -207,7 +208,7 @@ def build_marvel_fx_rig(coll):
         m = make_mat(name, (0.02, 0.02, 0.03, 1), rough=0.3)
         from blender_rig_lib import hex_rgba, set_input
         c = hex_rgba(hex_c)
-        bsdf = m.node_tree.nodes.get("Principled BSDF")
+        bsdf = ensure_node_tree(m).nodes.get("Principled BSDF")
         set_input(bsdf, ("Emission Color", "Emission"), c)
         set_input(bsdf, "Emission Strength", s)
         set_input(bsdf, "Base Color", c)
@@ -441,7 +442,7 @@ def set_engine(scene, requested):
     if req and req.lower() != "auto":
         candidates.append(req)
     else:
-        candidates.extend(["BLENDER_EEVEE", "BLENDER_EEVEE_NEXT", "CYCLES"])
+        candidates.extend(["BLENDER_EEVEE_NEXT", "BLENDER_EEVEE", "CYCLES"])
     for eng in candidates:
         try:
             scene.render.engine = eng
@@ -548,17 +549,22 @@ def main():
     }
     for name, fn in LAZY_SET_BUILDERS.items():
         builders[name] = fn
+    shots = spec["shots"]
+    total_f0 = int(shots[0]["f0"])
+    total_f1 = int(shots[-1]["f1"])
+    start = args.start if args.start is not None else total_f0
+    end = args.end if args.end is not None else total_f1
+    end = min(end, total_f1)
+    t_setup0 = time.time()
+    print(f"[blender_story] init shard frames [{start}, {end}) of [{total_f0}, {total_f1})", flush=True)
+
+    # All sets are lazy: only sets actually used in this shard's frames get built,
+    # so parallel shards never pay ~100s each to build unused sets/geometry.
     sets = {}
-    for name, fn in builders.items():
+    for name in builders:
         coll = bpy.data.collections.new(f"SET_{name}")
         scene.collection.children.link(coll)
-        if name in LAZY_SET_BUILDERS:
-            sets[name] = {"coll_name": coll.name, "_built": False}
-        else:
-            info = fn(coll)
-            info["coll_name"] = coll.name
-            info["_built"] = True
-            sets[name] = info
+        sets[name] = {"coll_name": coll.name, "_built": False}
     bpy.context.view_layer.update()
     lc_map = {lc.name: lc for lc in bpy.context.view_layer.layer_collection.children}
     set_lcs = {name: lc_map.get(info["coll_name"]) for name, info in sets.items()}
@@ -567,7 +573,9 @@ def main():
             lc.exclude = True
 
     # Lighting rig (shared across all sets -> no EEVEE shader recompiles)
+    t_l0 = time.time()
     rig = build_lighting(scene)
+    print(f"[blender_story] lighting built in {time.time() - t_l0:.2f}s", flush=True)
     lights = rig["lights"]
     shadow_allow = spec.get("shadow_lights")
     if shadow_allow is not None:
@@ -578,32 +586,39 @@ def main():
     fog_pv = rig["fog_node"]
     world_bg = rig["world_bg"]
 
-    # Actors
+    # Actors: pre-build only those referenced by shots overlapping [start, end).
+    # Any other actor referenced later is built on demand in the frame loop.
     actors_coll = bpy.data.collections.new("ACTORS")
     scene.collection.children.link(actors_coll)
+    spec_actors = spec.get("actors") or {"hero": "alex", "entity": "entity", "friend": "noob"}
+    needed_presets = {}
+    for sh in shots:
+        sf0, sf1 = int(sh["f0"]), int(sh["f1"])
+        if sf1 <= start or sf0 >= end:
+            continue
+        for asp in (sh.get("actors") or []):
+            aid = asp.get("id")
+            if aid and aid not in needed_presets:
+                needed_presets[aid] = asp.get("preset") or spec_actors.get(aid, "alex")
+    if not needed_presets:
+        needed_presets.update(spec_actors)
+
     actor_objs = {}
-    for aid, preset in spec.get("actors", {"hero": "alex", "entity": "entity", "friend": "noob"}).items():
+    for aid, preset in needed_presets.items():
+        ta = time.time()
         a = build_actor(aid, preset, actors_coll)
         set_actor_visible(a, False)
         actor_objs[aid] = a
-    # Hero fallback if spec actors omitted
-    if "hero" not in actor_objs:
-        actor_objs["hero"] = build_actor("hero", "alex", actors_coll)
+        print(f"[blender_story] actor {aid} ({preset}) built in {time.time() - ta:.2f}s", flush=True)
 
     # Prebuilt Marvel 3D FX collection (scene-level, excluded from set collections)
     fx_coll = bpy.data.collections.new("STORY_FX")
     scene.collection.children.link(fx_coll)
     fx_groups, fx_roots = build_marvel_fx_rig(fx_coll)
+    print(f"[blender_story] scene setup complete in {time.time() - t_setup0:.2f}s", flush=True)
 
     # Actor per-id phase offsets so characters don't march in lockstep
     phases = {aid: (sum(ord(c) for c in aid) % 17) * 0.37 for aid in actor_objs}
-
-    shots = spec["shots"]
-    total_f0 = shots[0]["f0"]
-    total_f1 = shots[-1]["f1"]
-    start = args.start if args.start is not None else total_f0
-    end = args.end if args.end is not None else total_f1
-    end = min(end, total_f1)
 
     current_set = None
     t_start_all = time.time()
@@ -622,14 +637,14 @@ def main():
         t_anim = t_loc + float(shot.get("t_offset", 0.0))
         t_glob = i / fps_3d
 
-        # --- set collection visibility (only toggle on change; lazy-build m_* on first use) ---
+        # --- set collection visibility (only toggle on change; lazy-build on first use) ---
         set_name = shot.get("set", "hallway")
         if set_name not in sets:
             set_name = "hallway"
         sinfo = sets[set_name]
         if not sinfo.get("_built", True):
             t_b0 = time.time()
-            built_info = LAZY_SET_BUILDERS[set_name](bpy.data.collections[sinfo["coll_name"]]) or {}
+            built_info = builders[set_name](bpy.data.collections[sinfo["coll_name"]]) or {}
             built_info["coll_name"] = sinfo["coll_name"]
             built_info["_built"] = True
             sinfo.update(built_info)
@@ -731,7 +746,7 @@ def main():
             binfo = sets["bedroom"]
             d = float(shot.get("door_open", 0.05))
             binfo["door_hinge"].rotation_euler.z = math.radians(75.0 * max(0.0, min(1.0, d)))
-            bsdf = binfo["screen_mat"].node_tree.nodes.get("Principled BSDF")
+            bsdf = ensure_node_tree(binfo["screen_mat"]).nodes.get("Principled BSDF")
             if bsdf is not None:
                 if shot.get("screen_red") or mood_is_red(shot):
                     col = (1.0, 0.03, 0.02, 1.0)
@@ -981,7 +996,7 @@ def main():
 
         if set_name == "hallway":
             for ti, tm in enumerate(sets["hallway"]["tubes"]):
-                bsdf = tm.node_tree.nodes.get("Principled BSDF")
+                bsdf = ensure_node_tree(tm).nodes.get("Principled BSDF")
                 if bsdf is not None and "Emission Strength" in bsdf.inputs:
                     tmult = fl_mult if (ti + int(i // 3)) % 3 != 0 else max(0.25, fl_mult)
                     bsdf.inputs["Emission Strength"].default_value = 5.0 * tmult * hum
@@ -1007,4 +1022,12 @@ def mood_is_red(shot):
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except BaseException:
+        import traceback
+        for ln in traceback.format_exc().splitlines():
+            print(f"[blender_exc] {ln}", flush=True)
+        sys.stdout.flush()
+        sys.stderr.flush()
+        raise

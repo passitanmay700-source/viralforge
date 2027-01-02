@@ -30,9 +30,9 @@ on:
         default: cloud
         options: [cloud, fast, high]
       render_shards:
-        description: "Parallel Blender frame shards per runner (1-4)"
+        description: "Parallel Blender frame shards per runner (auto = use all vCPUs; or 1-4)"
         type: string
-        default: "2"
+        default: "auto"
       shorts_count:
         description: "Shorts to make"
         type: choice
@@ -109,7 +109,7 @@ jobs:
           ALLOW_2D_FALLBACK: "0"
           BLENDER_PATH: /usr/local/bin/blender
           CINEMATIC_QUALITY: ${{ inputs.quality || 'cloud' }}
-          CINEMATIC_RENDER_SHARDS: ${{ inputs.render_shards || '2' }}
+          CINEMATIC_RENDER_SHARDS: ${{ inputs.render_shards || 'auto' }}
           CINEMATIC_NARRATOR_VOICE: ${{ vars.CINEMATIC_NARRATOR_VOICE || 'en-US-EricNeural' }}
           CINEMATIC_LONG_CHAPTERS: ${{ vars.CINEMATIC_LONG_CHAPTERS || '4' }}
           CINEMATIC_BLENDER_TIMEOUT: ${{ vars.CINEMATIC_BLENDER_TIMEOUT || '10800' }}

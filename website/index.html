@@ -159,10 +159,11 @@
           <div>
             <label for="shards">Parallel Blender shards / video</label>
             <select id="shards">
+              <option value="auto" selected>Auto &mdash; use all CPU cores (recommended)</option>
               <option value="1">1 (least memory)</option>
-              <option value="2" selected>2 (recommended)</option>
+              <option value="2">2</option>
               <option value="3">3</option>
-              <option value="4">4 (more CPU/RAM)</option>
+              <option value="4">4 (more parallel processes)</option>
             </select>
           </div>
         </div>
@@ -280,7 +281,7 @@ const SS = {
 const ALLOWED = {
   style: ['mix', 'cinematic', 'marvel'],
   quality: ['cloud', 'fast', 'high'],
-  shards: ['1', '2', '3', '4'],
+  shards: ['auto', '1', '2', '3', '4'],
   format: ['both', 'shorts', 'long'],
   shortsCount: ['0', '1', '2', '3', '4'],
   longsCount: ['0', '1', '2', '3'],
@@ -386,7 +387,7 @@ function sanitizeInputs(file, inputs){
     dry_run: inputs.dry_run === 'true' || inputs.dry_run === true ? 'true' : 'false',
     style: pickAllowed('style', inputs.style, 'mix'),
     quality: pickAllowed('quality', inputs.quality, 'cloud'),
-    render_shards: pickAllowed('shards', inputs.render_shards, '2')
+    render_shards: pickAllowed('shards', inputs.render_shards, 'auto')
   };
   if(file === 'daily.yml'){
     clean.format = pickAllowed('format', inputs.format, 'both');
