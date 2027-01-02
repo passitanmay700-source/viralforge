@@ -1,0 +1,1679 @@
+"""Basic canvas for animations."""
+
+from __future__ import annotations
+
+from manim.mobject.mobject import _AnimationBuilder
+from manim.utils.parameter_parsing import flatten_iterable_parameters
+
+__all__ = ["Scene"]
+
+import copy
+import inspect
+import logging
+import logging.handlers
+import platform
+import random
+import threading
+import time
+import weakref
+from dataclasses import dataclass
+from pathlib import Path
+from queue import Queue
+
+from manim.scene.section import DefaultSectionType
+
+try:
+    import dearpygui.dearpygui as dpg
+
+    dearpygui_imported = True
+    dpg.create_context()
+    window = dpg.generate_uuid()
+except ImportError:
+    dearpygui_imported = False
+
+from collections.abc import Callable, Iterable, Sequence
+from types import FrameType
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+from tqdm import tqdm
+from watchdog.events import DirModifiedEvent, FileModifiedEvent, FileSystemEventHandler
+from watchdog.observers import Observer
+
+from manim._config import config, logger
+from manim._config.output_plan import (
+    resolve_file_log_path,
+    resolve_media_layout,
+    resolve_module_name,
+    resolve_output_plan,
+    resolve_requested_output_name,
+)
+from manim._config.render_session import resolve_render_session
+from manim._run.frames import frame_count
+from manim._version import __version__
+from manim.animation.animation import Animation, Wait, prepare_animation
+from manim.camera import Camera, ThreeDCamera
+from manim.constants import (
+    DEFAULT_AMBIENT_LIGHT,
+    DEFAULT_WAIT_TIME,
+    PI,
+    SHIFT_VALUE,
+    RendererType,
+)
+from manim.data_structures import MethodWithArgs
+from manim.manager import Manager
+from manim.mobject.mobject import Mobject
+from manim.mobject.types.point_cloud_mobject import Point
+from manim.renderer.backends import backend
+from manim.renderer.protocol import PreviewRequest
+from manim.scene.scene_file_writer import _SceneFileWriterSettings
+from manim.utils.deprecation import deprecated
+from manim.utils.exceptions import RerunSceneException
+from manim.utils.family import extract_mobject_family_members
+from manim.utils.module_ops import scene_classes_from_file
+
+if TYPE_CHECKING:
+    from typing import Self, TypeAlias
+
+    from PIL.Image import Image
+
+    from manim.renderer.protocol import Preview, Renderer, RendererFactory
+    from manim.typing import Point3D
+
+    SceneInteractAction: TypeAlias = (
+        MethodWithArgs | "SceneInteractContinue" | "SceneInteractRerun"
+    )
+    """The SceneInteractAction type alias is used for elements in the queue
+    used by :meth:`.Scene.interact()`.
+
+    The elements can be one of the following three:
+
+    - a :class:`~.MethodWithArgs` object, which represents a :class:`Scene`
+      method to be called along with its args and kwargs,
+    - a :class:`~.SceneInteractContinue` object, indicating that the scene
+      interaction is over and the scene will continue rendering after that, or
+    - a :class:`~.SceneInteractRerun` object, indicating that the scene should
+      render again.
+    """
+
+
+def _detach_log_handler(handler: logging.Handler) -> None:
+    logger.removeHandler(handler)
+    handler.close()
+
+
+@dataclass
+class SceneInteractContinue:
+    """Object which, when encountered in :meth:`.Scene.interact`, triggers
+    the end of the scene interaction, continuing with the rest of the
+    animations, if any. This object can be queued in :attr:`.Scene.queue`
+    for later use in :meth:`.Scene.interact`.
+
+    Attributes
+    ----------
+    sender : str
+        The name of the entity which issued the end of the scene interaction,
+        such as ``"gui"`` or ``"keyboard"``.
+    """
+
+    __slots__ = ["sender"]
+
+    sender: str
+
+
+class SceneInteractRerun:
+    """Object which, when encountered in :meth:`.Scene.interact`, triggers
+    the rerun of the scene. This object can be queued in :attr:`.Scene.queue`
+    for later use in :meth:`.Scene.interact`.
+
+    Attributes
+    ----------
+    sender : str
+        The name of the entity which issued the rerun of the scene, such as
+        ``"gui"``, ``"keyboard"``, ``"play"`` or ``"file"``.
+    kwargs : dict[str, Any]
+        Additional keyword arguments when rerunning the scene. Currently,
+        only ``"from_animation_number"`` is being used, which determines the
+        animation from which to start rerunning the scene.
+    """
+
+    __slots__ = ["sender", "kwargs"]
+
+    def __init__(self, sender: str, **kwargs: Any) -> None:
+        self.sender = sender
+        self.kwargs = kwargs
+
+
+class RerunSceneHandler(FileSystemEventHandler):
+    """A class to handle rerunning a Scene after the input file is modified."""
+
+    def __init__(self, queue: Queue[SceneInteractAction]) -> None:
+        super().__init__()
+        self.queue = queue
+
+    def on_modified(self, event: DirModifiedEvent | FileModifiedEvent) -> None:
+        self.queue.put(SceneInteractRerun("file"))
+
+
+class Scene:
+    """A Scene is the canvas of your animation.
+
+    The primary role of :class:`Scene` is to provide the user with tools to manage
+    mobjects and animations.  Generally speaking, a manim script consists of a class
+    that derives from :class:`Scene` whose :meth:`Scene.construct` method is overridden
+    by the user's code.
+
+    Mobjects are displayed on screen by calling :meth:`Scene.add` and removed from
+    screen by calling :meth:`Scene.remove`.  All mobjects currently on screen are kept
+    in :attr:`Scene.mobjects`.  Animations are played by calling :meth:`Scene.play`.
+
+    A :class:`Scene` is rendered internally by calling :meth:`Scene.render`. This
+    delegates the render lifecycle to a :class:`~manim.manager.Manager`, which calls
+    :meth:`Scene.setup`, :meth:`Scene.construct`, and :meth:`Scene.tear_down`, in
+    that order.
+
+    It is not recommended to override the ``__init__`` method in user Scenes.  For code
+    that should be ran before a Scene is rendered, use :meth:`Scene.setup` instead.
+
+    Examples
+    --------
+    Override the :meth:`Scene.construct` method with your code.
+
+    .. code-block:: python
+
+        class MyScene(Scene):
+            def construct(self):
+                self.play(Write(Text("Hello World!")))
+
+    """
+
+    def __init__(
+        self,
+        renderer: str | RendererType | RendererFactory | None = None,
+        camera_class: type[Camera] = Camera,
+        always_update_mobjects: bool = False,
+        random_seed: int | None = None,
+        skip_animations: bool = False,
+    ) -> None:
+        self.camera_class = camera_class
+        self._camera_state: tuple[Mobject, list[float]] | None = None
+        self.always_update_mobjects = always_update_mobjects
+        self.random_seed = random_seed if random_seed is not None else config.seed
+        self.skip_animations = skip_animations
+
+        self.animations: list[Animation] | None = None
+        self.stop_condition: Callable[[], bool] | None = None
+        self.time_progression: tqdm[float] | None = None
+        self.duration: float = 0.0
+        self.last_t = 0.0
+        self.queue: Queue[SceneInteractAction] = Queue()
+        self.skip_animation_preview = False
+        self.widgets: list[dict[str, Any]] = []
+        self.dearpygui_imported = dearpygui_imported
+        self.updaters: list[Callable[[float], None]] = []
+        self.key_to_function_map: dict[str, Callable[[], None]] = {}
+        self.mouse_press_callbacks: list[Callable[[], None]] = []
+        self.interactive_mode = False
+        self.manager: Manager[Self] | None = None
+
+        #: The scene's camera; renderers draw what it sees.
+        self._camera: Camera = camera_class()
+        #: The renderer selection: a factory, from ``renderer`` or the configuration.
+        self.backend: RendererFactory = backend(renderer, config)
+        # Where the mouse is in the preview window, for interaction.
+        self.mouse_point = Point()
+        self.mouse_drag_point = Point()
+        self.session_spec = resolve_render_session(
+            config,
+            self.backend.capabilities,
+            renderer_name=self.backend.name,
+        )
+        scene_name = type(self).__name__
+        module_name = resolve_module_name(config)
+        working_directory = Path.cwd()
+        media_layout = resolve_media_layout(
+            config,
+            self.session_spec.output,
+            module_name=module_name,
+            scene_name=scene_name,
+            working_directory=working_directory,
+        )
+        self.output_plan = resolve_output_plan(
+            media_layout,
+            self.session_spec.output,
+            scene_name=scene_name,
+            requested_output_name=resolve_requested_output_name(config),
+        )
+        assets_dir = config.get_dir("assets_dir")
+        if assets_dir is None:
+            assets_dir = working_directory
+        elif not assets_dir.is_absolute():
+            assets_dir = working_directory / assets_dir
+        self.file_writer_settings = _SceneFileWriterSettings(
+            plan=self.output_plan,
+            video_encoder=self.session_spec.video_encoder,
+            max_inflight_encoders=config.max_inflight_encoders,
+            encoder_queue_size=config.encoder_queue_size,
+            max_files_cached=config.max_files_cached,
+            assets_dir=assets_dir.absolute(),
+        )
+        self._log_file_path = resolve_file_log_path(
+            media_layout,
+            module_name=module_name,
+            scene_name=scene_name,
+        )
+        # Messages logged until the log file is opened, such as those of the
+        # constructor; the scene's Manager writes them to the file when it opens
+        # it, and drops them if it never does (as evaluation).
+        self._log_buffer: logging.handlers.MemoryHandler | None = None
+        if self._log_file_path is not None:
+            self._log_buffer = logging.handlers.MemoryHandler(
+                capacity=10_000, flushLevel=logging.CRITICAL + 1
+            )
+            logger.addHandler(self._log_buffer)
+            # Detach it if the scene is never managed and goes away.
+            weakref.finalize(self, _detach_log_handler, self._log_buffer)
+        # The preview window shows this scene as its camera sees it and sends it
+        # input.
+        self._renderer: Renderer = self.backend.create(
+            PreviewRequest(self, lambda: self.camera.state())
+            if self.session_spec.presentation.live_preview
+            else None
+        )
+
+        self.mobjects: list[Mobject] = []
+        #: The intensity of the white light that reaches every surface (lit
+        #: materials only; see :mod:`manim.mobject.light`).
+        self.ambient_light: float = DEFAULT_AMBIENT_LIGHT
+
+        random.seed(self.random_seed)
+        np.random.seed(self.random_seed)  # noqa: NPY002 (only way to set seed globally)
+
+    @property
+    def renderer(self) -> Renderer:
+        """The renderer selected at construction, shared by this scene's plays.
+
+        This property is read-only. Choose a different renderer when creating
+        a new scene.
+        """
+        return self._renderer
+
+    @property
+    def camera(self) -> Camera:
+        """The scene's camera, created from ``camera_class`` with the scene."""
+        return self._camera
+
+    @property
+    def time(self) -> float:
+        """Elapsed animation time in seconds, as reported by the scene's manager."""
+        return self._get_manager().time
+
+    def __deepcopy__(self, clone_from_id: dict[int, Any]) -> Scene:
+        cls = self.__class__
+        result = cls.__new__(cls)
+        clone_from_id[id(self)] = result
+        for k, v in self.__dict__.items():
+            if k in ["manager", "_renderer", "time_progression", "_log_buffer"]:
+                continue
+            if k == "camera_class":
+                setattr(result, k, v)
+            setattr(result, k, copy.deepcopy(v, clone_from_id))
+        result.manager = None
+        result._log_buffer = None
+
+        return result
+
+    def render(self, preview: bool = False) -> bool:
+        """Render this scene through its :class:`~manim.manager.Manager`.
+
+        A manager is created and attached lazily if the scene does not already
+        have one.
+
+        Parameters
+        ----------
+        preview
+            Whether to open the rendered media after rendering.
+
+        Returns
+        -------
+        bool
+            Whether an interactive rerun was requested.
+        """
+        return self._get_manager().render(preview)
+
+    def get_image(self) -> Image:
+        """Return a snapshot of the scene's current mobjects as a PIL image.
+
+        The snapshot uses the current camera view, including manual changes since
+        the last animation, and the pixel dimensions chosen when the renderer was
+        created. Call between animations or at an idle prompt::
+
+            self.add(Square())
+            self.get_image().save("checkpoint.png")
+
+        Notes
+        -----
+        A snapshot leaves animations, updaters, and scene time unchanged. It draws
+        the existing mobjects without calling :meth:`construct` or appending a
+        movie frame. After :meth:`play`, it shows the result of animation finish
+        and cleanup, which can differ from the last frame written to the video.
+
+        The returned image retains its pixels after the renderer is closed.
+        OpenGL snapshots must be requested on the thread that created the
+        rendering context.
+        """
+        return self._get_manager().get_image()
+
+    def show(self) -> None:
+        """Draw current state and open it with PIL's external image viewer.
+
+        In a notebook, display :meth:`get_image`'s result directly instead.
+        """
+        self.get_image().show()
+
+    def _get_manager(self) -> Manager[Self]:
+        """Return this scene's manager, creating it for legacy entry points."""
+        manager = self.manager
+        if manager is None:
+            manager = Manager(self)
+        return manager
+
+    def setup(self) -> None:
+        """
+        This is meant to be implemented by any scenes which
+        are commonly subclassed, and have some common setup
+        involved before the construct method is called.
+        """
+        pass
+
+    def tear_down(self) -> None:
+        """
+        This is meant to be implemented by any scenes which
+        are commonly subclassed, and have some common method
+        to be invoked before the scene ends.
+        """
+        pass
+
+    def construct(self) -> None:
+        """Add content to the Scene.
+
+        From within :meth:`Scene.construct`, display mobjects on screen by calling
+        :meth:`Scene.add` and remove them from screen by calling :meth:`Scene.remove`.
+        All mobjects currently on screen are kept in :attr:`Scene.mobjects`.  Play
+        animations by calling :meth:`Scene.play`.
+
+        Notes
+        -----
+        Initialization code should go in :meth:`Scene.setup`.  Termination code should
+        go in :meth:`Scene.tear_down`.
+
+        Examples
+        --------
+        A typical manim script includes a class derived from :class:`Scene` with an
+        overridden :meth:`Scene.construct` method:
+
+        .. code-block:: python
+
+            class MyScene(Scene):
+                def construct(self):
+                    self.play(Write(Text("Hello World!")))
+
+        See Also
+        --------
+        :meth:`Scene.setup`
+        :meth:`Scene.render`
+        :meth:`Scene.tear_down`
+
+        """
+        pass  # To be implemented in subclasses
+
+    def next_section(
+        self,
+        name: str = "unnamed",
+        section_type: str = DefaultSectionType.NORMAL,
+        skip_animations: bool = False,
+    ) -> None:
+        """Create separation here; the last section gets finished and a new one gets created.
+        ``skip_animations`` skips the rendering of all animations in this section.
+        Refer to :doc:`the documentation</tutorials/output_and_config>` on how to use sections.
+        """
+        self._get_manager().next_section(name, section_type, skip_animations)
+
+    def __str__(self) -> str:
+        return self.__class__.__name__
+
+    def get_attrs(self, *keys: str) -> list[Any]:
+        """
+        Gets attributes of a scene given the attribute's identifier/name.
+
+        Parameters
+        ----------
+        *keys
+            Name(s) of the argument(s) to return the attribute of.
+
+        Returns
+        -------
+        list
+            List of attributes of the passed identifiers.
+        """
+        return [getattr(self, key) for key in keys]
+
+    def update_mobjects(self, dt: float) -> None:
+        """
+        Begins updating all mobjects in the Scene.
+
+        Parameters
+        ----------
+        dt
+            Change in time between updates. Defaults (mostly) to 1/frames_per_second
+        """
+        for mobj in self.mobjects:
+            mobj.update(dt)
+
+    def update_self(self, dt: float) -> None:
+        """Run all scene updater functions.
+
+        Among all types of update functions (mobject updaters, mesh updaters,
+        scene updaters), scene update functions are called last.
+
+        Parameters
+        ----------
+        dt
+            Scene time since last update.
+
+        See Also
+        --------
+        :meth:`.Scene.add_updater`
+        :meth:`.Scene.remove_updater`
+        """
+        for func in self.updaters:
+            func(dt)
+
+    def should_update_mobjects(self) -> bool:
+        """
+        Returns True if the mobjects of this scene should be updated.
+
+        In particular, this checks whether
+
+        - the :attr:`always_update_mobjects` attribute of :class:`.Scene`
+          is set to ``True``,
+        - the :class:`.Scene` itself has time-based updaters attached,
+        - any mobject in this :class:`.Scene` has time-based updaters attached.
+
+        This is only called when a single Wait animation is played.
+        """
+        assert self.animations is not None
+        wait_animation = self.animations[0]
+        assert isinstance(wait_animation, Wait)
+        if wait_animation.is_static_wait is None:
+            should_update = (
+                self.always_update_mobjects
+                or self.updaters
+                or wait_animation.stop_condition is not None
+                or any(
+                    mob.has_time_based_updater()
+                    for mob in self.get_mobject_family_members()
+                )
+            )
+            wait_animation.is_static_wait = not should_update
+        return not wait_animation.is_static_wait
+
+    def get_top_level_mobjects(self) -> list[Mobject]:
+        """
+        Returns all mobjects which are not submobjects.
+
+        Returns
+        -------
+        list
+            List of top level mobjects.
+        """
+        # Return only those which are not in the family
+        # of another mobject from the scene
+        families = [m.get_family() for m in self.mobjects]
+
+        def is_top_level(mobject: Mobject) -> bool:
+            num_families = sum((mobject in family) for family in families)
+            return num_families == 1
+
+        return list(filter(is_top_level, self.mobjects))
+
+    def get_mobject_family_members(self) -> list[Mobject]:
+        """
+        Returns list of family-members of all mobjects in scene.
+        If a Circle() and a VGroup(Rectangle(),Triangle()) were added,
+        it returns not only the Circle(), Rectangle() and Triangle(), but
+        also the VGroup() object.
+
+        Returns
+        -------
+        list
+            List of mobject family members.
+        """
+        return extract_mobject_family_members(
+            self.mobjects,
+            use_z_index=self.camera.use_z_index,
+        )
+
+    def add(self, *mobjects: Mobject) -> Self:
+        """
+        Mobjects will be displayed, from background to
+        foreground in the order with which they are added,
+        stably sorted by their :attr:`~.Mobject.z_index`.
+
+        Parameters
+        ---------
+        *mobjects
+            Mobjects to add.
+
+        Returns
+        -------
+        Scene
+            The same scene after adding the Mobjects in.
+
+        """
+        self.restructure_mobjects(to_remove=mobjects)
+        self.mobjects += mobjects
+        return self
+
+    def add_mobjects_from_animations(self, animations: list[Animation]) -> None:
+        curr_mobjects = self.get_mobject_family_members()
+        for animation in animations:
+            if animation.is_introducer():
+                continue
+            # Anything animated that's not already in the
+            # scene gets added to the scene
+            mob = animation.mobject
+            if mob is not None and mob not in curr_mobjects:
+                self.add(mob)
+                curr_mobjects += mob.get_family()
+
+    def remove(self, *mobjects: Mobject) -> Self:
+        """
+        Removes mobjects in the passed list of mobjects
+        from the scene.
+
+        Parameters
+        ----------
+        *mobjects
+            The mobjects to remove.
+        """
+        self.restructure_mobjects(mobjects, extract_families=False)
+        return self
+
+    def replace(self, old_mobject: Mobject, new_mobject: Mobject) -> None:
+        """Replace one mobject in the scene with another, preserving draw order.
+
+        If ``old_mobject`` is a submobject of some other Mobject (e.g. a
+        :class:`.Group`), the new_mobject will replace it inside the group,
+        without otherwise changing the parent mobject.
+
+        Parameters
+        ----------
+        old_mobject
+            The mobject to be replaced. Must be present in the scene.
+        new_mobject
+            A mobject which must not already be in the scene.
+
+        """
+        if old_mobject is None or new_mobject is None:
+            raise ValueError("Specified mobjects cannot be None")
+
+        def replace_in_list(
+            mobj_list: list[Mobject], old_m: Mobject, new_m: Mobject
+        ) -> bool:
+            # Avoid duplicate references to the same object in self.mobjects
+            if new_m in mobj_list:
+                if old_m is new_m:
+                    # In this case, one could say that the old Mobject was already found.
+                    # No replacement is needed, since old_m is new_m, so no action is required.
+                    # This might be unexpected, so raise a warning.
+                    logger.warning(
+                        f"Attempted to replace {type(old_m).__name__} "
+                        "with itself in Scene.mobjects."
+                    )
+                    return True
+                mobj_list.remove(new_m)
+
+            # We use breadth-first search because some Mobjects get very deep and
+            # we expect top-level elements to be the most common targets for replace.
+            for i in range(0, len(mobj_list)):
+                # Is this the old mobject?
+                if mobj_list[i] == old_m:
+                    # If so, write the new object to the same spot and stop looking.
+                    mobj_list[i] = new_m
+                    return True
+            # Now check all the children of all these mobs.
+            for mob in mobj_list:  # noqa: SIM110
+                if replace_in_list(mob.submobjects, old_m, new_m):
+                    # If we found it in a submobject, stop looking.
+                    return True
+            # If we did not find the mobject in the mobject list or any submobjects,
+            # (or the list was empty), indicate we did not make the replacement.
+            return False
+
+        if not replace_in_list(self.mobjects, old_mobject, new_mobject):
+            raise ValueError(f"Could not find {old_mobject} in scene")
+
+    def add_updater(self, func: Callable[[float], None]) -> None:
+        """Add an update function to the scene.
+
+        The scene updater functions are run every frame,
+        and they are the last type of updaters to run.
+
+        .. WARNING::
+
+            When using the Cairo renderer, scene updaters that
+            modify mobjects are not detected in the same way
+            that mobject updaters are. To be more concrete,
+            a mobject only modified via a scene updater will
+            not necessarily be added to the list of *moving
+            mobjects* and thus might not be updated every frame.
+
+            TL;DR: Use mobject updaters to update mobjects.
+
+        Parameters
+        ----------
+        func
+            The updater function. It takes a float, which is the
+            time difference since the last update (usually equal
+            to the frame rate).
+
+        See also
+        --------
+        :meth:`.Scene.remove_updater`
+        :meth:`.Scene.update_self`
+        """
+        self.updaters.append(func)
+
+    def remove_updater(self, func: Callable[[float], None]) -> None:
+        """Remove an update function from the scene.
+
+        Parameters
+        ----------
+        func
+            The updater function to be removed.
+
+        See also
+        --------
+        :meth:`.Scene.add_updater`
+        :meth:`.Scene.update_self`
+        """
+        self.updaters = [f for f in self.updaters if f is not func]
+
+    def restructure_mobjects(
+        self,
+        to_remove: Sequence[Mobject],
+        mobject_list_name: str = "mobjects",
+        extract_families: bool = True,
+    ) -> Scene:
+        """
+        tl:wr
+            If your scene has a Group(), and you removed a mobject from the Group,
+            this dissolves the group and puts the rest of the mobjects directly
+            in self.mobjects.
+
+        In cases where the scene contains a group, e.g. Group(m1, m2, m3), but one
+        of its submobjects is removed, e.g. scene.remove(m1), the list of mobjects
+        will be edited to contain other submobjects, but not m1, e.g. it will now
+        insert m2 and m3 to where the group once was.
+
+        Parameters
+        ----------
+        to_remove
+            The Mobject to remove.
+
+        mobject_list_name
+            The name of the attribute holding the list of mobjects to remove from.
+
+        extract_families
+            Whether the mobject's families should be recursively extracted.
+
+        Returns
+        -------
+        Scene
+            The Scene mobject with restructured Mobjects.
+        """
+        if extract_families:
+            to_remove = extract_mobject_family_members(
+                to_remove,
+                use_z_index=self.camera.use_z_index,
+            )
+        _list = getattr(self, mobject_list_name)
+        new_list = self.get_restructured_mobject_list(_list, to_remove)
+        setattr(self, mobject_list_name, new_list)
+        return self
+
+    def get_restructured_mobject_list(
+        self, mobjects: Iterable[Mobject], to_remove: Iterable[Mobject]
+    ) -> list[Mobject]:
+        """
+        Given a list of mobjects and a list of mobjects to be removed, this
+        filters out the removable mobjects from the list of mobjects.
+
+        Parameters
+        ----------
+
+        mobjects
+            The Mobjects to check.
+
+        to_remove
+            The list of mobjects to remove.
+
+        Returns
+        -------
+        list
+            The list of mobjects with the mobjects to remove removed.
+        """
+        new_mobjects: list[Mobject] = []
+
+        def add_safe_mobjects_from_list(
+            list_to_examine: Iterable[Mobject], set_to_remove: set[Mobject]
+        ) -> None:
+            for mob in list_to_examine:
+                if mob in set_to_remove:
+                    continue
+                intersect = set_to_remove.intersection(mob.get_family())
+                if intersect:
+                    add_safe_mobjects_from_list(mob.submobjects, intersect)
+                else:
+                    new_mobjects.append(mob)
+
+        add_safe_mobjects_from_list(mobjects, set(to_remove))
+        return new_mobjects
+
+    def bring_to_front(self, *mobjects: Mobject) -> Scene:
+        """
+        Adds the passed mobjects to the scene again,
+        pushing them to he front of the scene.
+
+        Parameters
+        ----------
+        *mobjects
+            The mobject(s) to bring to the front of the scene.
+
+        Returns
+        ------
+        Scene
+            The Scene, with the mobjects brought to the front
+            of the scene.
+        """
+        self.add(*mobjects)
+        return self
+
+    def bring_to_back(self, *mobjects: Mobject) -> Scene:
+        """
+        Removes the mobject from the scene and
+        adds them to the back of the scene.
+
+        Parameters
+        ----------
+        *mobjects
+            The mobject(s) to push to the back of the scene.
+
+        Returns
+        ------
+        Scene
+            The Scene, with the mobjects pushed to the back
+            of the scene.
+        """
+        self.remove(*mobjects)
+        self.mobjects = list(mobjects) + self.mobjects
+        return self
+
+    def clear(self) -> Self:
+        """
+        Removes all mobjects present in self.mobjects
+        from the scene.
+
+        Returns
+        ------
+        Scene
+            The Scene, with all of its mobjects in
+            self.mobjects removed.
+        """
+        self.mobjects = []
+        return self
+
+    def compile_animations(
+        self,
+        *args: Animation | Mobject | _AnimationBuilder,
+        **kwargs: Any,
+    ) -> list[Animation]:
+        """
+        Creates _MethodAnimations from any _AnimationBuilders and updates animation
+        kwargs with kwargs passed to play().
+
+        Parameters
+        ----------
+        *args
+            Animations to be played.
+        **kwargs
+            Configuration for the call to play().
+
+        Returns
+        -------
+        Tuple[:class:`Animation`]
+            Animations to be played.
+        """
+        animations = []
+        arg_anims = flatten_iterable_parameters(args)
+        # Allow passing a generator to self.play instead of comma separated arguments
+        for arg in arg_anims:
+            try:
+                animations.append(prepare_animation(arg))  # type: ignore[arg-type]
+            except TypeError as e:
+                if inspect.ismethod(arg):
+                    raise TypeError(
+                        "Passing Mobject methods to Scene.play is no longer"
+                        " supported. Use Mobject.animate instead.",
+                    ) from e
+                else:
+                    raise TypeError(
+                        f"Unexpected argument {arg} passed to Scene.play().",
+                    ) from e
+
+        for animation in animations:
+            for k, v in kwargs.items():
+                setattr(animation, k, v)
+
+        return animations
+
+    @deprecated(
+        message="The progress bars of plays are made by the Manager's run loop.",
+    )
+    def get_time_progression(
+        self,
+        run_time: float,
+        description: str,
+        n_iterations: int | None = None,
+        override_skip_animations: bool = False,
+    ) -> tqdm[float]:
+        """
+        You will hardly use this when making your own animations.
+        This method is for Manim's internal use.
+
+        Returns a CommandLine ProgressBar whose ``fill_time``
+        is dependent on the ``run_time`` of an animation,
+        the iterations to perform in that animation
+        and a bool saying whether or not to consider
+        the skipped animations.
+
+        Parameters
+        ----------
+        run_time
+            The ``run_time`` of the animation.
+
+        n_iterations
+            The number of iterations in the animation.
+
+        override_skip_animations
+            Whether or not to show skipped animations in the progress bar.
+
+        Returns
+        -------
+        time_progression
+            The CommandLine Progress Bar.
+        """
+        if self._get_manager().skip_animations and not override_skip_animations:
+            times: Iterable[float] = [run_time]
+        else:
+            rate = config.frame_rate
+            times = [i / rate for i in range(frame_count(run_time, rate))]
+        time_progression = tqdm(
+            times,
+            desc=description,
+            total=n_iterations,
+            leave=config.progress_bar == "leave",
+            ascii=True if platform.system() == "Windows" else None,
+            disable=config.progress_bar == "none",
+        )
+        return time_progression
+
+    @classmethod
+    def validate_run_time(
+        cls,
+        run_time: float,
+        method: Callable[[Any], Any],
+        parameter_name: str = "run_time",
+    ) -> float:
+        method_name = f"{cls.__name__}.{method.__name__}()"
+        if run_time <= 0:
+            raise ValueError(
+                f"{method_name} has a {parameter_name} of "
+                f"{run_time:g} <= 0 seconds which Manim cannot render. "
+                f"The {parameter_name} must be a positive number."
+            )
+
+        # config.frame_rate holds the number of frames per second
+        fps = config.frame_rate
+        seconds_per_frame = 1 / fps
+        if run_time < seconds_per_frame:
+            logger.warning(
+                f"The original {parameter_name} of {method_name}, "
+                f"{run_time:g} seconds, is too short for the current frame "
+                f"rate of {fps:g} FPS. Rendering with the shortest possible "
+                f"{parameter_name} of {seconds_per_frame:g} seconds instead."
+            )
+            run_time = seconds_per_frame
+
+        return run_time
+
+    def get_run_time(self, animations: list[Animation]) -> float:
+        """
+        Gets the total run time for a list of animations.
+
+        Parameters
+        ----------
+        animations
+            A list of the animations whose total
+            ``run_time`` is to be calculated.
+
+        Returns
+        -------
+        float
+            The total ``run_time`` of all of the animations in the list.
+        """
+        run_time = max(animation.run_time for animation in animations)
+        run_time = self.validate_run_time(run_time, self.play, "total run_time")
+        return run_time
+
+    def play(
+        self,
+        *args: Animation | Mobject | _AnimationBuilder,
+        subcaption: str | None = None,
+        subcaption_duration: float | None = None,
+        subcaption_offset: float = 0,
+        **kwargs: Any,
+    ) -> None:
+        r"""Plays an animation in this scene.
+
+        Parameters
+        ----------
+
+        args
+            Animations to be played.
+        subcaption
+            The content of the external subcaption that should
+            be added during the animation.
+        subcaption_duration
+            The duration for which the specified subcaption is
+            added. If ``None`` (the default), the run time of the
+            animation is taken.
+        subcaption_offset
+            An offset (in seconds) for the start time of the
+            added subcaption.
+        kwargs
+            All other keywords are passed to the renderer.
+
+        Raises
+        ------
+        RuntimeError
+            If called while another play or wait call is running, for example
+            from an updater. Earlier versions overwrote the running play's
+            animations instead.
+
+        """
+        # In interactive mode, a renderer that needs the main thread (OpenGL) gets
+        # plays from other threads there.
+        if (
+            self.interactive_mode
+            and self.backend.capabilities.main_thread
+            and threading.current_thread() is not threading.main_thread()
+        ):
+            # TODO: are these actually being used?
+            kwargs.update(
+                {
+                    "subcaption": subcaption,
+                    "subcaption_duration": subcaption_duration,
+                    "subcaption_offset": subcaption_offset,
+                }
+            )
+            self.queue.put(SceneInteractRerun("play", **kwargs))
+            return
+
+        self._get_manager().play(
+            *args,
+            subcaption=subcaption,
+            subcaption_duration=subcaption_duration,
+            subcaption_offset=subcaption_offset,
+            **kwargs,
+        )
+
+    def wait(
+        self,
+        duration: float = DEFAULT_WAIT_TIME,
+        stop_condition: Callable[[], bool] | None = None,
+        frozen_frame: bool | None = None,
+    ) -> None:
+        """Plays a "no operation" animation.
+
+        Parameters
+        ----------
+        duration
+            The run time of the animation.
+        stop_condition
+            A function without positional arguments, evaluated after each animation
+            step. During normal playback, ``self.time`` then includes that step's
+            frame interval.
+            The wait ends when the function returns a truthy value or the requested
+            duration is reached.
+        frozen_frame
+            If True, updater functions are not evaluated, and the animation outputs
+            a frozen frame. If False, updater functions are called and frames
+            are rendered as usual. If None (the default), the scene tries to
+            determine whether or not the frame is frozen on its own.
+
+        See also
+        --------
+        :class:`.Wait`, :meth:`.should_update_mobjects`
+        """
+        duration = self.validate_run_time(duration, self.wait, "duration")
+        self.play(
+            Wait(
+                run_time=duration,
+                stop_condition=stop_condition,
+                frozen_frame=frozen_frame,
+            )
+        )
+
+    def pause(self, duration: float = DEFAULT_WAIT_TIME) -> None:
+        """Pauses the scene (i.e., displays a frozen frame).
+
+        This is an alias for :meth:`.wait` with ``frozen_frame``
+        set to ``True``.
+
+        Parameters
+        ----------
+        duration
+            The duration of the pause.
+
+        See also
+        --------
+        :meth:`.wait`, :class:`.Wait`
+        """
+        duration = self.validate_run_time(duration, self.pause, "duration")
+        self.wait(duration=duration, frozen_frame=True)
+
+    def wait_until(
+        self, stop_condition: Callable[[], bool], max_time: float = 60
+    ) -> None:
+        """Wait until a condition is satisfied, up to a given maximum duration.
+
+        Parameters
+        ----------
+        stop_condition
+            A function with no arguments that determines whether or not the
+            scene should keep waiting.
+        max_time
+            The maximum wait time in seconds.
+        """
+        max_time = self.validate_run_time(max_time, self.wait_until, "max_time")
+        self.wait(max_time, stop_condition=stop_condition)
+
+    def compile_animation_data(
+        self,
+        *animations: Animation | Mobject | _AnimationBuilder,
+        **play_kwargs: Any,
+    ) -> Self | None:
+        """Prepare animations, their run time, and frozen-wait status for a play call.
+
+        The manager starts the prepared animations afterward via
+        :meth:`begin_animations`.
+
+        Parameters
+        ----------
+        animations
+            Animation or mobject with mobject method and params
+        play_kwargs
+            Named parameters affecting what was passed in ``animations``,
+            e.g. ``run_time``, ``lag_ratio`` and so on.
+
+        Returns
+        -------
+        self, None
+            This scene, or ``None`` for a frozen wait.
+        """
+        if len(animations) == 0:
+            raise ValueError("Called Scene.play with no animations")
+
+        self.animations = self.compile_animations(*animations, **play_kwargs)
+        self.add_mobjects_from_animations(self.animations)
+
+        self.last_t = 0
+        self.stop_condition = None
+
+        self.duration = self.get_run_time(self.animations)
+        if len(self.animations) == 1 and isinstance(self.animations[0], Wait):
+            if self.should_update_mobjects():
+                self.update_mobjects(dt=0)  # Any problems with this?
+                self.stop_condition = self.animations[0].stop_condition
+            else:
+                # Manager will draw one frame and repeat it for this wait.
+                self.animations[0].is_static_wait = True
+                return None
+
+        return self
+
+    def begin_animations(self) -> None:
+        """Start the animations of the scene."""
+        assert self.animations is not None
+        for animation in self.animations:
+            animation._setup_scene(self)
+            animation.begin()
+
+    def is_current_animation_frozen_frame(self) -> bool:
+        """Returns whether the current animation produces a static frame (generally a Wait)."""
+        assert self.animations is not None
+        return (
+            isinstance(self.animations[0], Wait)
+            and len(self.animations) == 1
+            and bool(self.animations[0].is_static_wait)
+        )
+
+    def _preview(self) -> Preview | None:
+        """The preview handle of the scene's manager (``None`` without a live
+        preview).
+        """
+        return self._get_manager().preview
+
+    def check_interactive_embed_is_valid(self) -> bool:
+        if self.skip_animation_preview:
+            logger.warning(
+                "Disabling interactive embed as 'skip_animation_preview' is enabled",
+            )
+            return False
+        elif self.session_spec.output.enabled:
+            logger.warning(
+                "Disabling interactive embed while media output is enabled",
+            )
+            return False
+        elif self._preview() is None:
+            logger.warning("Disabling interactive embed as no window was created")
+            return False
+        elif config.dry_run:
+            logger.warning("Disabling interactive embed as dry_run is enabled")
+            return False
+        return True
+
+    def interactive_embed(self) -> None:
+        """Like embed(), but allows for screen interaction."""
+        if self.manager is not None:
+            self.manager._mode.check("Interactive preview")
+        if not self.check_interactive_embed_is_valid():
+            return
+        self.interactive_mode = True
+        from IPython.terminal.embed import InteractiveShellEmbed
+
+        def ipython(shell: InteractiveShellEmbed, namespace: dict[str, Any]) -> None:
+            import manim
+
+            def load_module_into_namespace(
+                module: Any, namespace: dict[str, Any]
+            ) -> None:
+                for name in dir(module):
+                    namespace[name] = getattr(module, name)
+
+            load_module_into_namespace(manim, namespace)
+
+            def embedded_rerun(*args: Any, **kwargs: Any) -> None:
+                self.queue.put(SceneInteractRerun("keyboard"))
+                shell.exiter()
+
+            namespace["rerun"] = embedded_rerun
+
+            shell(local_ns=namespace)
+            self.queue.put(SceneInteractContinue("keyboard"))
+
+        def get_embedded_method(method_name: str) -> Callable[..., None]:
+            method = getattr(self, method_name)
+
+            def embedded_method(*args: Any, **kwargs: Any) -> None:
+                self.queue.put(MethodWithArgs(method, args, kwargs))
+
+            return embedded_method
+
+        currentframe: FrameType = inspect.currentframe()  # type: ignore[assignment]
+        local_namespace = currentframe.f_back.f_locals  # type: ignore[union-attr]
+        for method in ("play", "wait", "add", "remove"):
+            embedded_method = get_embedded_method(method)
+            # Allow for calling scene methods without prepending 'self.'.
+            local_namespace[method] = embedded_method
+
+        from sqlite3 import connect
+
+        from IPython.core.getipython import get_ipython
+        from traitlets.config import Config
+
+        cfg = Config()
+        cfg.TerminalInteractiveShell.confirm_exit = False
+        if get_ipython() is None:
+            shell = InteractiveShellEmbed.instance(config=cfg)
+        else:
+            shell = InteractiveShellEmbed(config=cfg)
+        hist = get_ipython().history_manager
+        hist.db = connect(hist.hist_file, check_same_thread=False)
+
+        keyboard_thread = threading.Thread(
+            target=ipython,
+            args=(shell, local_namespace),
+        )
+        # run as daemon to kill thread when main thread exits
+        if not shell.pt_app:
+            keyboard_thread.daemon = True
+        keyboard_thread.start()
+
+        if self.dearpygui_imported and config.enable_gui:
+            if not dpg.is_dearpygui_running():
+                gui_thread = threading.Thread(
+                    target=self._configure_pygui,
+                    kwargs={"update": False},
+                )
+                gui_thread.start()
+            else:
+                self._configure_pygui(update=True)
+
+        self._save_camera_state()
+
+        self.interact(shell, keyboard_thread)
+
+    # from IPython.terminal.embed import InteractiveShellEmbed
+
+    def interact(self, shell: Any, keyboard_thread: threading.Thread) -> None:
+        if self.manager is not None:
+            self.manager._mode.check("Interactive preview")
+        event_handler = RerunSceneHandler(self.queue)
+        file_observer = Observer()
+        file_observer.schedule(event_handler, config.input_file, recursive=True)
+        file_observer.start()
+
+        self.quit_interaction = False
+        keyboard_thread_needs_join = shell.pt_app is not None
+        assert self.queue.qsize() == 0
+
+        last_time = time.time()
+        preview = self._preview()
+        while not (
+            (preview is not None and preview.is_closing) or self.quit_interaction
+        ):
+            if not self.queue.empty():
+                action = self.queue.get_nowait()
+                if isinstance(action, SceneInteractRerun):
+                    # Intentionally skip calling join() on the file thread to save time.
+                    if action.sender != "keyboard":
+                        if shell.pt_app:
+                            shell.pt_app.app.exit(exception=EOFError)
+                        file_observer.unschedule_all()
+                        raise RerunSceneException
+                    keyboard_thread.join()
+
+                    if "from_animation_number" in action.kwargs:
+                        config.from_animation_number = action.kwargs[
+                            "from_animation_number"
+                        ]
+                    # # TODO: This option only makes sense if interactive_embed() is run at the
+                    # # end of a scene by default.
+                    # if "upto_animation_number" in action.kwargs:
+                    #     config.upto_animation_number = action.kwargs[
+                    #         "upto_animation_number"
+                    #     ]
+
+                    keyboard_thread.join()
+                    file_observer.unschedule_all()
+                    raise RerunSceneException
+                elif isinstance(action, SceneInteractContinue):
+                    # Intentionally skip calling join() on the file thread to save time.
+                    if action.sender != "keyboard" and shell.pt_app:
+                        shell.pt_app.app.exit(exception=EOFError)
+                    keyboard_thread.join()
+                    # Remove exit_keyboard from the queue if necessary.
+                    while self.queue.qsize() > 0:
+                        self.queue.get()
+                    keyboard_thread_needs_join = False
+                    break
+                else:
+                    action.method(*action.args, **action.kwargs)
+            else:
+                dt = time.time() - last_time
+                last_time = time.time()
+                self._get_manager()._render_preview_frame()
+                self.update_mobjects(dt)
+                self.update_self(dt)
+
+        # Join the keyboard thread if necessary.
+        if shell is not None and keyboard_thread_needs_join:
+            shell.pt_app.app.exit(exception=EOFError)
+            keyboard_thread.join()
+            # Remove exit_keyboard from the queue if necessary.
+            while self.queue.qsize() > 0:
+                self.queue.get()
+
+        file_observer.stop()
+        file_observer.join()
+
+        if self.dearpygui_imported and config.enable_gui:
+            dpg.stop_dearpygui()
+
+        if preview is not None and preview.is_closing:
+            # The user closed the window: release it and the renderer now.
+            self.renderer.close()
+
+    def embed(self) -> None:
+        if self.manager is not None:
+            self.manager._mode.check("Interactive preview")
+        if not self.session_spec.presentation.live_preview:
+            logger.warning("Called embed() while no live preview window is available.")
+            return
+        if self.session_spec.output.enabled:
+            logger.warning("embed() is skipped while writing to a file.")
+            return
+
+        self._get_manager()._render_preview_frame()
+
+        # Configure IPython shell.
+        from IPython.terminal.embed import InteractiveShellEmbed
+
+        shell = InteractiveShellEmbed()
+
+        # Have the frame update after each command
+        shell.events.register(
+            "post_run_cell",
+            lambda *a, **kw: self._get_manager()._render_preview_frame(),
+        )
+
+        # Use the locals of the caller as the local namespace
+        # once embedded, and add a few custom shortcuts.
+        current_frame = inspect.currentframe()
+        assert isinstance(current_frame, FrameType)
+        local_ns = current_frame.f_back.f_locals  # type: ignore[union-attr]
+        # local_ns["touch"] = self.interact
+        for method in (
+            "play",
+            "wait",
+            "add",
+            "remove",
+            "interact",
+            # "clear",
+            # "save_state",
+            # "restore",
+        ):
+            local_ns[method] = getattr(self, method)
+        shell(local_ns=local_ns, stack_depth=2)
+
+        # End scene when exiting an embed.
+        raise Exception("Exiting scene.")
+
+    def _configure_pygui(self, update: bool = True) -> None:
+        if not self.dearpygui_imported:
+            raise RuntimeError("Attempted to use DearPyGUI when it isn't imported.")
+        if update:
+            dpg.delete_item(window)
+        else:
+            dpg.create_viewport()
+            dpg.setup_dearpygui()
+            dpg.show_viewport()
+
+        dpg.set_viewport_title(title=f"Manim Community v{__version__}")
+        dpg.set_viewport_width(1015)
+        dpg.set_viewport_height(540)
+
+        def rerun_callback(sender: Any, data: Any) -> None:
+            self.queue.put(SceneInteractRerun("gui"))
+
+        def continue_callback(sender: Any, data: Any) -> None:
+            self.queue.put(SceneInteractContinue("gui"))
+
+        def scene_selection_callback(sender: Any, data: Any) -> None:
+            config.scene_names = [dpg.get_value(sender)]
+            self.queue.put(SceneInteractRerun("gui"))
+
+        scene_classes = scene_classes_from_file(Path(config.input_file), full_list=True)  # type: ignore[call-overload]
+        scene_names = [scene_class.__name__ for scene_class in scene_classes]
+
+        with dpg.window(
+            id=window,
+            label="Manim GUI",
+            pos=[config.gui_location[0], config.gui_location[1]],
+            width=1000,
+            height=500,
+        ):
+            dpg.set_global_font_scale(2)
+            dpg.add_button(label="Rerun", callback=rerun_callback)
+            dpg.add_button(label="Continue", callback=continue_callback)
+            dpg.add_combo(
+                label="Selected scene",
+                items=scene_names,
+                callback=scene_selection_callback,
+                default_value=config.scene_names[0],
+            )
+            dpg.add_separator()
+            if len(self.widgets) != 0:
+                with dpg.collapsing_header(
+                    label=f"{config.scene_names[0]} widgets",
+                    default_open=True,
+                ):
+                    for widget_config in self.widgets:
+                        widget_config_copy = widget_config.copy()
+                        name = widget_config_copy["name"]
+                        widget = widget_config_copy["widget"]
+                        if widget != "separator":
+                            del widget_config_copy["name"]
+                            del widget_config_copy["widget"]
+                            getattr(dpg, f"add_{widget}")(
+                                label=name, **widget_config_copy
+                            )
+                        else:
+                            dpg.add_separator()
+
+        if not update:
+            dpg.start_dearpygui()
+
+    def update_to_time(self, t: float) -> None:
+        dt = t - self.last_t
+        self.last_t = t
+        assert self.animations is not None
+        for animation in self.animations:
+            animation.update_mobjects(dt)
+            # An animation that takes no time is complete from the start.
+            alpha = t / animation.run_time if animation.run_time > 0 else 1.0
+            animation.interpolate(alpha)
+        self.update_mobjects(dt)
+        self.update_self(dt)
+
+    def add_subcaption(
+        self, content: str, duration: float = 1, offset: float = 0
+    ) -> None:
+        r"""Adds an entry in the corresponding subcaption file
+        at the current time stamp.
+
+        The current time stamp is obtained from ``Scene.time``.
+
+        Parameters
+        ----------
+
+        content
+            The subcaption content.
+        duration
+            The duration (in seconds) for which the subcaption is shown.
+        offset
+            This offset (in seconds) is added to the starting time stamp
+            of the subcaption.
+
+        Examples
+        --------
+
+        This example illustrates both possibilities for adding
+        subcaptions to Manimations::
+
+            class SubcaptionExample(Scene):
+                def construct(self):
+                    square = Square()
+                    circle = Circle()
+
+                    # first option: via the add_subcaption method
+                    self.add_subcaption("Hello square!", duration=1)
+                    self.play(Create(square))
+
+                    # second option: within the call to Scene.play
+                    self.play(
+                        Transform(square, circle), subcaption="The square transforms."
+                    )
+
+        """
+        self._get_manager().add_subcaption(content, duration, offset)
+
+    def add_sound(
+        self,
+        sound_file: str,
+        time_offset: float = 0,
+        gain: float | None = None,
+        gain_to_background: float | None = None,
+    ) -> None:
+        """Add a sound to the scene, starting at the current scene time.
+
+        All sounds of a scene are mixed into one track, shared by the movie and its
+        section videos. Parts of the scene left out of the output, by ``-n`` or a
+        section with ``skip_animations=True``, cut the sound like the video. Parts
+        before the start of the scene or after its end are cut too; when the movie
+        is assembled, a warning names the sound.
+
+        Any format PyAV can decode is supported. The file is checked when the call
+        is made during a render or a timeline capture.
+
+        Parameters
+        ----------
+        sound_file
+            The path to the sound file, absolute or relative to the assets
+            directory.
+        time_offset
+            Seconds by which to move the start of the sound relative to the
+            current scene time. Negative values start it earlier.
+        gain
+            Gain applied to the sound, in dB.
+        gain_to_background
+            Gain in dB applied to all previously added sounds while this one
+            plays, for example to lower music under a voice.
+
+        Raises
+        ------
+        OSError
+            If the sound file does not exist.
+        ValueError
+            If the sound file cannot be read as audio.
+
+        Examples
+        --------
+        .. manim:: SoundExample
+            :no_autoplay:
+
+            class SoundExample(Scene):
+                # Source of sound under Creative Commons 0 License. https://freesound.org/people/Druminfected/sounds/250551/
+                def construct(self):
+                    dot = Dot().set_color(GREEN)
+                    self.add_sound("click.wav")
+                    self.add(dot)
+                    self.wait()
+                    self.add_sound("click.wav")
+                    dot.set_color(BLUE)
+                    self.wait()
+                    self.add_sound("click.wav")
+                    dot.set_color(RED)
+                    self.wait()
+
+        Download the resource for the previous example `here <https://github.com/ManimCommunity/manim/blob/main/docs/source/_static/click.wav>`_ .
+        """
+        self._get_manager().add_sound(sound_file, time_offset, gain, gain_to_background)
+
+    def on_mouse_motion(self, point: Point3D, d_point: Point3D) -> None:
+        self.mouse_point.move_to(point)
+        preview = self._preview()
+        if preview is not None and SHIFT_VALUE in preview.pressed_keys:
+            self._pan_camera(d_point)
+
+    def on_mouse_scroll(self, point: Point3D, offset: Point3D) -> None:
+        self.mouse_scroll_orbit_controls(point, offset)
+
+    def on_key_press(self, symbol: int, modifiers: int) -> None:
+        try:
+            char = chr(symbol)
+        except OverflowError:
+            logger.warning("The value of the pressed key is too large.")
+            return
+
+        if char == "r":
+            self._restore_camera_state()
+        elif char == "q":
+            self.quit_interaction = True
+        else:
+            if char in self.key_to_function_map:
+                self.key_to_function_map[char]()
+
+    def on_key_release(self, symbol: int, modifiers: int) -> None:
+        pass
+
+    def on_mouse_drag(
+        self,
+        point: Point3D,
+        d_point: Point3D,
+        buttons: int,
+        modifiers: int,
+    ) -> None:
+        self.mouse_drag_point.move_to(point)
+        self.mouse_drag_orbit_controls(point, d_point, buttons, modifiers)
+
+    def mouse_scroll_orbit_controls(self, point: Point3D, offset: Point3D) -> None:
+        """Zoom the camera frame about its center."""
+        factor = 1 + np.arctan(-2.1 * offset[1])
+        self.camera.frame.scale(factor)
+
+    def mouse_drag_orbit_controls(
+        self,
+        point: Point3D,
+        d_point: Point3D,
+        buttons: int,
+        modifiers: int,
+    ) -> None:
+        """Rotate a :class:`.ThreeDCamera` with the left button; pan otherwise."""
+        if buttons == 1 and isinstance(self.camera, ThreeDCamera):
+            self.camera.set_theta(self.camera.get_theta() - d_point[0])
+            phi = self.camera.get_phi() + d_point[1]
+            self.camera.set_phi(float(np.clip(phi, -PI / 2, PI / 2)))
+        elif buttons in (1, 4):
+            self._pan_camera(d_point)
+
+    def _pan_camera(self, d_point: Point3D) -> None:
+        """Move the camera frame against the pointer, in the view's plane."""
+        shift = -np.array(d_point, dtype=float)
+        shift[0] *= self.camera.frame_width / 2
+        shift[1] *= self.camera.frame_height / 2
+        if isinstance(self.camera, ThreeDCamera):
+            shift = self.camera.get_rotation_matrix().T @ shift
+        self.camera.frame.shift(shift)
+
+    def _save_camera_state(self) -> None:
+        """Remember the camera for the ``r`` key of interactive mode."""
+        camera = self.camera
+        trackers = (
+            [tracker.get_value() for tracker in camera.get_value_trackers()]
+            if isinstance(camera, ThreeDCamera)
+            else []
+        )
+        self._camera_state = (camera.frame.copy(), trackers)
+
+    def _restore_camera_state(self) -> None:
+        state = self._camera_state
+        if state is None:
+            return
+        frame, values = state
+        self.camera.frame.become(frame)
+        if isinstance(self.camera, ThreeDCamera):
+            for tracker, value in zip(
+                self.camera.get_value_trackers(), values, strict=True
+            ):
+                tracker.set_value(value)
+
+    def set_key_function(self, char: str, func: Callable[[], Any]) -> None:
+        self.key_to_function_map[char] = func
+
+    def on_mouse_press(self, point: Point3D, button: str, modifiers: int) -> None:
+        for func in self.mouse_press_callbacks:
+            func()
